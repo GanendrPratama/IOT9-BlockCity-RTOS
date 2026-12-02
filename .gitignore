@@ -4,6 +4,7 @@
 .vscode/launch.json
 .vscode/ipch
 include/secrets.h
+lib/*_inferencing/
 test/*.exe
 *.tmp
 __pycache__/

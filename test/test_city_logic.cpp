@@ -174,6 +174,12 @@ static void testBoardMapperAndDeduplication() {
     int n = deduplicateDetections(raw, 3, out, MAX_BUILDINGS);
     assert(n == 2);
     assert(out[0].type == BLDG_GEDUNG && out[0].gx == 11);
+
+    // TwoFrameFilter: frame 1 phantom rejected, frame 2 persistent accepted
+    TwoFrameFilter tf;
+    VisionDetection filtered[MAX_BUILDINGS];
+    assert(tf.filter(out, n, filtered, MAX_BUILDINGS) == 0);
+    assert(tf.filter(out, n, filtered, MAX_BUILDINGS) == 2);
 }
 
 int main() {

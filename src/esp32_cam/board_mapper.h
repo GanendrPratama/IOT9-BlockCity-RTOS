@@ -69,3 +69,34 @@ inline int deduplicateDetections(const VisionDetection* raw, int rawCount,
     }
     return outCount;
 }
+
+// Filters single-frame background false positives: emits only objects seen in 2 consecutive frames
+class TwoFrameFilter {
+public:
+    TwoFrameFilter() : prevCount_(0) {}
+
+    void reset() { prevCount_ = 0; }
+
+    int filter(const VisionDetection* cur, int curCount, VisionDetection* out, int maxOut) {
+        int outCount = 0;
+        for (int i = 0; i < curCount && outCount < maxOut; ++i) {
+            for (int j = 0; j < prevCount_; ++j) {
+                if (cur[i].type == prev_[j].type &&
+                    abs(static_cast<int>(cur[i].gx) - static_cast<int>(prev_[j].gx)) <= MATCH_TOLERANCE &&
+                    abs(static_cast<int>(cur[i].gy) - static_cast<int>(prev_[j].gy)) <= MATCH_TOLERANCE) {
+                    out[outCount++] = cur[i];
+                    break;
+                }
+            }
+        }
+        prevCount_ = (curCount > MAX_BUILDINGS) ? MAX_BUILDINGS : curCount;
+        for (int i = 0; i < prevCount_; ++i) {
+            prev_[i] = cur[i];
+        }
+        return outCount;
+    }
+
+private:
+    int prevCount_;
+    VisionDetection prev_[MAX_BUILDINGS];
+};

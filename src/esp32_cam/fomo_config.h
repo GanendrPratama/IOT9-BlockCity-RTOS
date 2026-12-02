@@ -9,14 +9,13 @@
 
 // Switch to CAM_OPERATING_MODE_CAPTURE when collecting LEGO training photos.
 // Switch to CAM_OPERATING_MODE_INFERENCE for live city operation.
-#define CAM_MODE CAM_OPERATING_MODE_CAPTURE
+#define CAM_MODE CAM_OPERATING_MODE_INFERENCE
 
-// Set to 1 after exporting your 7-class Edge Impulse Arduino Library (.zip) into lib/
-// and updating the #include header in main_cam.cpp.
-#define USE_EDGE_IMPULSE_FOMO 0
+// 1 = Run exported 7-class Edge Impulse FOMO library (lib/Novanest-project-1_inferencing)
+#define USE_EDGE_IMPULSE_FOMO 1
 
-#define FOMO_CONFIDENCE_THRESHOLD    0.60f
+#define FOMO_CONFIDENCE_THRESHOLD    0.55f
 #define VISION_SCAN_INTERVAL_MS      1500
-#define CAM_SOFT_FILL_DUTY           13    // ~5% of 255 for inference soft fill
+#define CAM_SOFT_FILL_DUTY           0     // 0 avoids center glare on white baseplate; tunable via /flash
 #define CAM_FLASH_LEDC_CHANNEL       7     // Isolated from OV2640 XCLK (LEDC channel 0)
 #define DISABLE_BROWNOUT_DETECTOR    1     // Prevents 2s USB brownout boot-loops on ESP32-CAM-MB

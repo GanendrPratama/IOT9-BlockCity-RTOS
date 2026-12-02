@@ -16,8 +16,8 @@
 #include "secrets.h"
 
 #if USE_EDGE_IMPULSE_FOMO
-// After exporting your 7-class Edge Impulse Arduino Library into lib/, include its header here:
-#include <BlockCity_FOMO_inferencing.h>
+#include <Novanest-project-1_inferencing.h>
+#include "edge-impulse-sdk/dsp/image/image.hpp"
 #endif
 
 // ============================================================================
@@ -26,6 +26,8 @@
 
 static WebServer camServer(80);
 static SemaphoreHandle_t camMutex = nullptr;
+static TwoFrameFilter frameFilter;
+static String lastDetectionsJson = "{\"objects\":[],\"timingMs\":0}";
 static uint8_t softFillDuty = CAM_SOFT_FILL_DUTY;
 static bool cameraReady = false;
 
@@ -36,9 +38,10 @@ static size_t eiRgbBufLen = 0;
 static int eiGetFeatureData(size_t offset, size_t length, float* outPtr) {
     size_t pixelIx = offset * 3;
     for (size_t i = 0; i < length; i++) {
-        uint8_t r = eiRgbBuf[pixelIx + 0];
+        // Swap BGR to RGB due to esp32-camera fmt2rgb888 byte order
+        uint8_t b = eiRgbBuf[pixelIx + 0];
         uint8_t g = eiRgbBuf[pixelIx + 1];
-        uint8_t b = eiRgbBuf[pixelIx + 2];
+        uint8_t r = eiRgbBuf[pixelIx + 2];
         outPtr[i] = static_cast<float>((r << 16) | (g << 8) | b);
         pixelIx += 3;
     }
@@ -74,7 +77,8 @@ static bool initCamera() {
     config.pin_reset     = RESET_GPIO_NUM;
     config.xclk_freq_hz  = 10000000;
     config.sccb_i2c_port = 0;
-    config.pixel_format  = (CAM_MODE == CAM_OPERATING_MODE_CAPTURE) ? PIXFORMAT_JPEG : PIXFORMAT_RGB565;
+    // PIXFORMAT_JPEG matches exact Edge Impulse training captures and fast /capture.jpg serving
+    config.pixel_format  = PIXFORMAT_JPEG;
     config.frame_size    = FRAMESIZE_240X240;
     config.jpeg_quality  = 12;
     config.fb_count      = psramFound() ? 2 : 1;
@@ -96,10 +100,9 @@ static bool initCamera() {
     return true;
 }
 
-static void postVisionFrame(const VisionDetection* objs, int count) {
-    if (WiFi.status() != WL_CONNECTED) return;
-
+static String serializeDetections(const VisionDetection* objs, int count, uint32_t timingMs) {
     JsonDocument doc;
+    doc["timingMs"] = timingMs;
     JsonArray arr = doc["objects"].to<JsonArray>();
     for (int i = 0; i < count; ++i) {
         JsonObject o = arr.add<JsonObject>();
@@ -108,9 +111,19 @@ static void postVisionFrame(const VisionDetection* objs, int count) {
         o["gy"]   = objs[i].gy;
         o["conf"] = objs[i].conf;
     }
-
     String payload;
     serializeJson(doc, payload);
+    return payload;
+}
+
+static void postVisionFrame(const VisionDetection* objs, int count, uint32_t timingMs) {
+    String payload = serializeDetections(objs, count, timingMs);
+    if (xSemaphoreTake(camMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        lastDetectionsJson = payload;
+        xSemaphoreGive(camMutex);
+    }
+
+    if (WiFi.status() != WL_CONNECTED) return;
 
     HTTPClient http;
     String url = String("http://") + MASTER_HTTP_HOST + ":" + String(MASTER_HTTP_PORT) + "/api/vision";
@@ -118,7 +131,8 @@ static void postVisionFrame(const VisionDetection* objs, int count) {
     http.setTimeout(1500);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(payload);
-    Serial.printf("[CAM] POST %d objs -> HTTP %d\n", count, code);
+    Serial.printf("[CAM] POST %d objs (%lums) -> HTTP %d\n",
+                  count, static_cast<unsigned long>(timingMs), code);
     http.end();
 }
 
@@ -128,7 +142,7 @@ static void handleRoot() {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>BlockCity RTOS v2 — ESP32-CAM 22x23 Grid Alignment</title>
+  <title>BlockCity RTOS v2 — ESP32-CAM 22x23 FOMO Monitor</title>
   <style>
     body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; text-align: center; margin: 20px; }
     .stage { position: relative; display: inline-block; border: 2px solid #38bdf8; }
@@ -137,27 +151,34 @@ static void handleRoot() {
     .land-b { position: absolute; left: 2%; top: 52%; width: 96%; height: 46%; border: 2px dashed #eab308; color: #eab308; font-weight: bold; font-size: 13px; box-sizing: border-box; pointer-events: none; text-align: left; padding: 6px; }
     .controls { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; align-items: center; }
     button, a.btn { background: #0284c7; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; text-decoration: none; font-size: 14px; }
+    pre { max-width: 520px; margin: 14px auto; background: #1e293b; padding: 10px; border-radius: 8px; text-align: left; font-size: 12px; overflow-x: auto; }
   </style>
 </head>
 <body>
-  <h2>BlockCity RTOS v2 — 22x23 Overhead Baseplate Alignment & Capture</h2>
+  <h2>BlockCity RTOS v2 — 22x23 Overhead FOMO & Alignment</h2>
   <div class="stage">
     <img id="preview" src="/capture.jpg" alt="Camera Frame" />
     <div class="land-a">LAND A (Rows 0..11)</div>
     <div class="land-b">LAND B (Rows 12..22)</div>
   </div>
   <div class="controls">
-    <button onclick="refreshImg()">Refresh Frame</button>
+    <button onclick="refreshImg()">Refresh Frame + Detections</button>
     <a class="btn" id="dl" href="/capture.jpg" download="blockcity_sample.jpg">Download Sample JPEG</a>
     <label>Flash Fill LED: <input type="range" min="0" max="64" value="0" onchange="fetch('/flash?duty='+this.value)"></label>
   </div>
+  <pre id="det">Loading FOMO detections...</pre>
   <script>
-    function refreshImg() {
+    async function refreshImg() {
       const ts = Date.now();
       document.getElementById('preview').src = '/capture.jpg?t=' + ts;
       document.getElementById('dl').href = '/capture.jpg?t=' + ts;
       document.getElementById('dl').download = 'capture_' + ts + '.jpg';
+      try {
+        const r = await fetch('/detections');
+        document.getElementById('det').textContent = JSON.stringify(await r.json(), null, 2);
+      } catch (_) {}
     }
+    refreshImg();
   </script>
 </body>
 </html>
@@ -181,28 +202,21 @@ static void handleCaptureJpg() {
         return;
     }
 
-    uint8_t* jpgBuf = nullptr;
-    size_t jpgLen = 0;
-    bool ok = true;
-    if (fb->format == PIXFORMAT_JPEG) {
-        jpgBuf = fb->buf;
-        jpgLen = fb->len;
-    } else {
-        ok = frame2jpg(fb, 80, &jpgBuf, &jpgLen);
-    }
-
-    if (ok && jpgBuf && jpgLen > 0) {
-        camServer.sendHeader("Content-Disposition", "inline; filename=capture.jpg");
-        camServer.send_P(200, "image/jpeg", reinterpret_cast<const char*>(jpgBuf), jpgLen);
-    } else {
-        camServer.send(500, "text/plain", "JPEG encode failed");
-    }
-
-    if (fb->format != PIXFORMAT_JPEG && jpgBuf) {
-        free(jpgBuf);
-    }
+    camServer.sendHeader("Content-Disposition", "inline; filename=capture.jpg");
+    camServer.send_P(200, "image/jpeg", reinterpret_cast<const char*>(fb->buf), fb->len);
     esp_camera_fb_return(fb);
     xSemaphoreGive(camMutex);
+}
+
+static void handleDetections() {
+    String snap;
+    if (xSemaphoreTake(camMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        snap = lastDetectionsJson;
+        xSemaphoreGive(camMutex);
+    } else {
+        snap = "{\"objects\":[]}";
+    }
+    camServer.send(200, "application/json", snap);
 }
 
 static void handleFlashDuty() {
@@ -224,7 +238,7 @@ static void handleInject() {
     d.gx = static_cast<uint8_t>(constrain(camServer.arg("gx").toInt(), 0, GRID_COLS - 1));
     d.gy = static_cast<uint8_t>(constrain(camServer.arg("gy").toInt(), 0, GRID_ROWS - 1));
     d.conf = 1.0f;
-    postVisionFrame(&d, 1);
+    postVisionFrame(&d, 1, 0);
     camServer.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -239,55 +253,66 @@ static void taskWebServer(void* pv) {
 static void taskVisionInference(void* pv) {
     (void)pv;
     for (;;) {
-#if CAM_MODE == CAM_OPERATING_MODE_CAPTURE
+#if CAM_MODE == CAM_OPERATING_MODE_CAPTURE || !USE_EDGE_IMPULSE_FOMO
         vTaskDelay(pdMS_TO_TICKS(500));
 #else
-        if (cameraReady && WiFi.status() == WL_CONNECTED &&
-            xSemaphoreTake(camMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        if (cameraReady && xSemaphoreTake(camMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
             camera_fb_t* fb = esp_camera_fb_get();
-            VisionDetection raw[MAX_BUILDINGS];
-            VisionDetection dedup[MAX_BUILDINGS];
-            int rawCount = 0;
+            bool decoded = false;
+            size_t fbW = 0, fbH = 0;
 
-            if (fb && fb->format == PIXFORMAT_RGB565) {
-#if USE_EDGE_IMPULSE_FOMO
-                size_t needed = static_cast<size_t>(EI_CLASSIFIER_INPUT_WIDTH) *
-                                static_cast<size_t>(EI_CLASSIFIER_INPUT_HEIGHT) * 3;
+            if (fb) {
+                fbW = fb->width;
+                fbH = fb->height;
+                size_t needed = fbW * fbH * 3;
                 if (!eiRgbBuf || eiRgbBufLen < needed) {
                     eiRgbBuf = static_cast<uint8_t*>(ps_malloc(needed));
                     eiRgbBufLen = eiRgbBuf ? needed : 0;
                 }
                 if (eiRgbBuf && fmt2rgb888(fb->buf, fb->len, fb->format, eiRgbBuf)) {
-                    ei::signal_t signal;
-                    signal.total_length = EI_CLASSIFIER_INPUT_WIDTH * EI_CLASSIFIER_INPUT_HEIGHT;
-                    signal.get_data = &eiGetFeatureData;
+                    decoded = true;
+                }
+                esp_camera_fb_return(fb);
+            }
+            xSemaphoreGive(camMutex);
 
-                    ei_impulse_result_t result = {0};
-                    if (run_classifier(&signal, &result, false) == EI_IMPULSE_OK) {
-                        for (size_t ix = 0; ix < result.bounding_boxes_count && rawCount < MAX_BUILDINGS; ix++) {
-                            auto bb = result.bounding_boxes[ix];
-                            if (bb.value < FOMO_CONFIDENCE_THRESHOLD) continue;
-                            float cx = (bb.x + bb.width * 0.5f) / EI_CLASSIFIER_INPUT_WIDTH;
-                            float cy = (bb.y + bb.height * 0.5f) / EI_CLASSIFIER_INPUT_HEIGHT;
-                            uint8_t gx = 0, gy = 0;
-                            BuildingType bt = buildingNameToType(bb.label);
-                            if (bt != BLDG_NONE && mapNormToGrid(cx, cy, gx, gy)) {
-                                raw[rawCount++] = {bt, gx, gy, bb.value};
-                            }
+            if (decoded) {
+                if (fbW != EI_CLASSIFIER_INPUT_WIDTH || fbH != EI_CLASSIFIER_INPUT_HEIGHT) {
+                    ei::image::processing::crop_and_interpolate_rgb888(
+                        eiRgbBuf, static_cast<int>(fbW), static_cast<int>(fbH),
+                        eiRgbBuf, EI_CLASSIFIER_INPUT_WIDTH, EI_CLASSIFIER_INPUT_HEIGHT);
+                }
+
+                ei::signal_t signal;
+                signal.total_length = EI_CLASSIFIER_INPUT_WIDTH * EI_CLASSIFIER_INPUT_HEIGHT;
+                signal.get_data = &eiGetFeatureData;
+
+                VisionDetection raw[MAX_BUILDINGS];
+                VisionDetection dedup[MAX_BUILDINGS];
+                VisionDetection stable[MAX_BUILDINGS];
+                int rawCount = 0;
+                uint32_t timingMs = 0;
+
+                ei_impulse_result_t result = {0};
+                if (run_classifier(&signal, &result, false) == EI_IMPULSE_OK) {
+                    timingMs = static_cast<uint32_t>(result.timing.dsp + result.timing.classification);
+                    for (size_t ix = 0; ix < result.bounding_boxes_count && rawCount < MAX_BUILDINGS; ix++) {
+                        auto bb = result.bounding_boxes[ix];
+                        if (bb.value < FOMO_CONFIDENCE_THRESHOLD) continue;
+                        float cx = (bb.x + bb.width * 0.5f) / EI_CLASSIFIER_INPUT_WIDTH;
+                        float cy = (bb.y + bb.height * 0.5f) / EI_CLASSIFIER_INPUT_HEIGHT;
+                        uint8_t gx = 0, gy = 0;
+                        BuildingType bt = buildingNameToType(bb.label);
+                        if (bt != BLDG_NONE && mapNormToGrid(cx, cy, gx, gy)) {
+                            raw[rawCount++] = {bt, gx, gy, bb.value};
+                            Serial.printf("[FOMO] %s (%.2f) -> (%u,%u)\n", bb.label, bb.value, gx, gy);
                         }
                     }
                 }
-#endif
-                esp_camera_fb_return(fb);
-                xSemaphoreGive(camMutex);
 
-#if USE_EDGE_IMPULSE_FOMO
-                int finalCount = deduplicateDetections(raw, rawCount, dedup, MAX_BUILDINGS);
-                postVisionFrame(dedup, finalCount);
-#endif
-            } else {
-                if (fb) esp_camera_fb_return(fb);
-                xSemaphoreGive(camMutex);
+                int dedupCount = deduplicateDetections(raw, rawCount, dedup, MAX_BUILDINGS);
+                int stableCount = frameFilter.filter(dedup, dedupCount, stable, MAX_BUILDINGS);
+                postVisionFrame(stable, stableCount, timingMs);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(VISION_SCAN_INTERVAL_MS));
@@ -333,21 +358,17 @@ void setup() {
         Serial.println("[CAM] Wi-Fi timeout — check secrets.h");
     }
 
-#if CAM_MODE == CAM_OPERATING_MODE_INFERENCE
     ledcWrite(CAM_FLASH_LED, softFillDuty);
-#else
-    softFillDuty = 0;
-    ledcWrite(CAM_FLASH_LED, 0);
-#endif
 
     camServer.on("/", HTTP_GET, handleRoot);
     camServer.on("/capture.jpg", HTTP_GET, handleCaptureJpg);
+    camServer.on("/detections", HTTP_GET, handleDetections);
     camServer.on("/flash", HTTP_GET, handleFlashDuty);
     camServer.on("/inject", HTTP_POST, handleInject);
     camServer.begin();
 
     xTaskCreatePinnedToCore(taskWebServer, "CamWeb", 4096, nullptr, 2, nullptr, 0);
-    xTaskCreatePinnedToCore(taskVisionInference, "CamFOMO", 8192, nullptr, 2, nullptr, 1);
+    xTaskCreatePinnedToCore(taskVisionInference, "CamFOMO", 16384, nullptr, 2, nullptr, 1);
 }
 
 void loop() {
