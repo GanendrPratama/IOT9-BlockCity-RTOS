@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlockCity RTOS v2 — 3D Physical-Digital Twin</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: rgba(15, 23, 42, 0.84);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+      height: 100vh;
+      width: 100vw;
+    }
+    #canvas-wrap { position: fixed; inset: 0; z-index: 1; }
+
+    /* Top HUD */
+    .topbar {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 10;
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+      background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .badge {
+      font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 600;
+      background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .badge.warn { background: rgba(245, 158, 11, 0.18); color: var(--amber); border-color: rgba(245, 158, 11, 0.4); }
+    .badge.live { background: rgba(34, 197, 94, 0.18); color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+    .stats { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; }
+    .stat { display: flex; flex-direction: column; }
+    .stat span { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .stat strong { font-size: 14px; }
+    .speed-group { display: flex; gap: 6px; align-items: center; }
+    button {
+      background: #1e293b; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 12px; font-weight: 600;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: #334155; border-color: var(--accent); }
+    button.active { background: #0284c7; border-color: #38bdf8; }
+    button.primary { background: #0284c7; border-color: #38bdf8; }
+    button.danger { background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+    button.gold { background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.5); color: #fde68a; }
+
+    /* Sidebars */
+    .sidebar-left {
+      position: fixed; top: 80px; left: 12px; bottom: 12px; width: 290px; z-index: 10;
+      display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
+      background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+    }
+    .sidebar-right {
+      position: fixed; top: 80px; right: 12px; width: 295px; max-height: calc(100vh - 92px); z-index: 10;
+      display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
+      background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+    }
+    h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+    .build-btn {
+      width: 100%; text-align: left; display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 10px; margin-bottom: 6px;
+    }
+    .build-btn small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
+    .perm-pill {
+      font-size: 11px; padding: 2px 6px; border-radius: 999px; background: rgba(34,197,94,0.2); color: #86efac;
+    }
+    .card {
+      background: rgba(30, 41, 59, 0.6); border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+      font-size: 12px;
+    }
+    .sensor-row { display: flex; justify-content: space-between; margin-top: 4px; }
+    .alert-box {
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 8px; padding: 8px; font-size: 12px; line-height: 1.4;
+    }
+    .sim-drawer { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+    .sim-drawer input, .sim-drawer select {
+      width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px; font-size: 12px;
+    }
+    #inspector {
+      display: none; position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 15;
+      background: var(--panel); backdrop-filter: blur(10px); border: 1px solid var(--accent);
+      border-radius: 12px; padding: 12px 16px; min-width: 300px;
+    }
+    .row-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
+
+  <div class="topbar">
+    <div class="brand">
+      BlockCity RTOS v2
+      <span id="conn-badge" class="badge warn">Connecting...</span>
+      <span id="mayor-badge" class="badge" style="display:none;">Mayor BLE +10%</span>
+    </div>
+    <div class="stats">
+      <div class="stat"><span>Treasury</span><strong id="st-money">Rp 1,000</strong></div>
+      <div class="stat"><span>Population</span><strong id="st-pop">10 / 10</strong></div>
+      <div class="stat"><span>Energy (Prod/Use)</span><strong id="st-energy">0 / 0</strong></div>
+      <div class="stat"><span>Happiness</span><strong id="st-hap">70%</strong></div>
+      <div class="stat"><span>Pollution</span><strong id="st-pol">10</strong></div>
+      <div class="stat"><span>Clock (24h)</span><strong id="st-time">M1 D1 08:00</strong></div>
+    </div>
+    <div class="speed-group">
+      <button id="spd-1" class="active" onclick="sendCmd({cmd:'SPEED',value:1})">1x (60s/h)</button>
+      <button id="spd-6" onclick="sendCmd({cmd:'SPEED',value:6})">6x (10s/h)</button>
+      <button id="spd-12" onclick="sendCmd({cmd:'SPEED',value:12})">12x (5s/h)</button>
+      <button onclick="sendCmd({cmd:'STEP_HOUR'})">+1 Hr</button>
+    </div>
+  </div>
+
+  <div class="sidebar-left">
+    <div>
+      <h3>Building Permits (7 Types)</h3>
+      <div id="build-list"></div>
+    </div>
+    <div class="card">
+      <h3>Territory & City Controls</h3>
+      <div class="row-btns">
+        <button id="btn-landb" class="gold" onclick="sendCmd({cmd:'UNLOCK_B'})">Unlock Land B (Rp 1,500)</button>
+        <button onclick="sendCmd({cmd:'EVENT'})">Random Event</button>
+        <button class="danger" onclick="sendCmd({cmd:'RESET'})">Reset City</button>
+      </div>
+    </div>
+    <details class="card">
+      <summary style="cursor:pointer;font-weight:600;">Test / Simulate LEGO Placement</summary>
+      <div class="sim-drawer">
+        <select id="sim-type">
+          <option value="rumah">Rumah (2x2)</option>
+          <option value="pltn">PLTN (2x2)</option>
+          <option value="sungai">Sungai (4x2)</option>
+          <option value="hutan">Hutan (2x1)</option>
+          <option value="pabrik">Pabrik (4x2)</option>
+          <option value="gedung">Gedung (4x2)</option>
+          <option value="patung_merdeka">Patung Merdeka (8x2)</option>
+        </select>
+        <button class="primary" onclick="simPlace()">Place on Grid</button>
+        <input id="sim-gx" type="number" min="0" max="21" value="3" title="Grid X (0..21)" />
+        <input id="sim-gy" type="number" min="0" max="22" value="4" title="Grid Y (0..22)" />
+      </div>
+    </details>
+  </div>
+
+  <div class="sidebar-right">
+    <div class="card">
+      <h3>Land A Sensors (ESP32-1)</h3>
+      <div class="sensor-row"><span>DHT11 Temp:</span><strong id="la-temp">-- °C</strong></div>
+      <div class="sensor-row"><span>DHT11 Humidity:</span><strong id="la-hum">-- %</strong></div>
+      <div class="sensor-row"><span>MQ-02 Gas (ADC1):</span><strong id="la-mq">--</strong></div>
+    </div>
+    <div class="card">
+      <h3>Land B Sensors (ESP32-2 Mesh)</h3>
+      <div class="sensor-row"><span>Status:</span><strong id="lb-status">Locked</strong></div>
+      <div class="sensor-row"><span>DHT11 Temp:</span><strong id="lb-temp">-- °C</strong></div>
+      <div class="sensor-row"><span>DHT11 Humidity:</span><strong id="lb-hum">-- %</strong></div>
+      <div class="sensor-row"><span>MQ-02 Gas (ADC1):</span><strong id="lb-mq">--</strong></div>
+    </div>
+    <div class="card">
+      <h3>Monthly Event & Conditions</h3>
+      <div class="sensor-row"><span>Active Event:</span><strong id="ev-name">Normal</strong></div>
+      <div class="sensor-row"><span>Events This Month:</span><strong id="ev-count">0 / 3</strong></div>
+      <div class="sensor-row"><span>Warnings:</span><strong id="warn-flags">None</strong></div>
+    </div>
+    <div>
+      <h3>City Feed</h3>
+      <div id="alert-box" class="alert-box">Waiting for telemetry...</div>
+    </div>
+    <a href="/dashboard" style="color:var(--accent);font-size:12px;text-align:center;">Open Node-RED Sensor Charts (/dashboard) →</a>
+  </div>
+
+  <div id="inspector">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;">
+      <div>
+        <strong id="insp-title">Building</strong>
+        <div id="insp-meta" style="font-size:12px;color:var(--muted);"></div>
+      </div>
+      <div class="row-btns">
+        <button id="insp-sell" class="danger">Sell (50%)</button>
+        <button onclick="document.getElementById('inspector').style.display='none'">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.168.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const SPECS = [
+      { id: 'rumah',          name: 'Rumah',          size: '2x2', cost: 200,  note: '+10 MaxPop, +1/d, -1E' },
+      { id: 'pltn',           name: 'PLTN',           size: '2x2', cost: 300,  note: '+10 Energy/hr' },
+      { id: 'sungai',         name: 'Sungai',         size: '4x2', cost: 100,  note: '-2 Pol, +3 Hap/hr' },
+      { id: 'hutan',          name: 'Hutan',          size: '2x1', cost: 100,  note: '-4 Pol, +1 Hap/hr' },
+      { id: 'pabrik',         name: 'Pabrik',         size: '4x2', cost: 300,  note: '+Rp100, +5 Pol, -5E (Req 10p)' },
+      { id: 'gedung',         name: 'Gedung',         size: '4x2', cost: 1000, note: '+50 MaxPop, +Rp50, -10E' },
+      { id: 'patung_merdeka', name: 'Patung Merdeka', size: '8x2', cost: 5000, note: '+20 Hap/hr (Req 50p)' }
+    ];
+
+    const COLS = 22, ROWS = 23;
+    let latestState = null;
+    let selectedBuilding = null;
+
+    // --- Three.js Scene Setup ---
+    const wrap = document.getElementById('canvas-wrap');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f172a);
+    scene.fog = new THREE.FogExp2(0x0f172a, 0.012);
+
+    const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 200);
+    camera.position.set(16, 20, 22);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    wrap.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(0, 0, 0);
+
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.9);
+    scene.add(hemiLight);
+    const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.5);
+    sunLight.position.set(14, 24, 12);
+    sunLight.castShadow = true;
+    scene.add(sunLight);
+
+    // Baseplates: Land A (rows 0..11) + Land B (rows 12..22)
+    const landAGeo = new THREE.BoxGeometry(COLS, 0.6, 12);
+    const landAMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.7 });
+    const landAMesh = new THREE.Mesh(landAGeo, landAMat);
+    landAMesh.position.set(0, -0.3, -5.5);
+    landAMesh.receiveShadow = true;
+    scene.add(landAMesh);
+
+    const landBGeo = new THREE.BoxGeometry(COLS, 0.6, 11);
+    const landBMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 });
+    const landBMesh = new THREE.Mesh(landBGeo, landBMat);
+    landBMesh.position.set(0, -0.3, 6.0);
+    landBMesh.receiveShadow = true;
+    scene.add(landBMesh);
+
+    const gridHelper = new THREE.GridHelper(23, 23, 0xffffff, 0x475569);
+    gridHelper.position.set(0, 0.02, 0);
+    scene.add(gridHelper);
+
+    const cityGroup = new THREE.Group();
+    scene.add(cityGroup);
+    const smokeParticles = [];
+
+    function gridToWorld(gx, gy, w, h) {
+      const wx = (gx + w * 0.5) - COLS * 0.5;
+      const wz = (gy + h * 0.5) - ROWS * 0.5;
+      return [wx, wz];
+    }
+
+    function createBuildingMesh(b) {
+      const grp = new THREE.Group();
+      const w = b.w || 2, h = b.h || 2;
+      const [wx, wz] = gridToWorld(b.gx, b.gy, w, h);
+      grp.position.set(wx, 0, wz);
+      grp.userData.building = b;
+
+      const addBox = (bw, bh, bd, color, px, py, pz) => {
+        const m = new THREE.Mesh(
+          new THREE.BoxGeometry(bw, bh, bd),
+          new THREE.MeshStandardMaterial({ color, roughness: 0.45 })
+        );
+        m.position.set(px, py, pz);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        grp.add(m);
+        return m;
+      };
+
+      if (b.type === 'rumah') {
+        addBox(1.8, 1.1, 1.8, 0x2563eb, 0, 0.55, 0);
+        addBox(0.9, 0.5, 0.9, 0xfacc15, 0.35, 1.35, -0.35);
+      } else if (b.type === 'pltn') {
+        addBox(1.9, 0.5, 1.9, 0x1d4ed8, 0, 0.25, 0);
+        const tower = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.45, 0.65, 1.8, 16),
+          new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.3 })
+        );
+        tower.position.set(0, 1.15, 0);
+        tower.castShadow = true;
+        grp.add(tower);
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(0.5, 0.07, 8, 24),
+          new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 0.8 })
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(0, 2.05, 0);
+        grp.add(ring);
+      } else if (b.type === 'sungai') {
+        addBox(3.9, 0.18, 1.9, 0x22d3ee, 0, 0.09, 0);
+      } else if (b.type === 'hutan') {
+        addBox(1.8, 0.7, 0.9, 0x65a30d, 0, 0.35, 0);
+        addBox(0.7, 0.5, 0.7, 0x22c55e, -0.35, 0.9, 0);
+      } else if (b.type === 'pabrik') {
+        addBox(2.9, 1.3, 1.8, 0x94a3b8, -0.45, 0.65, 0);
+        addBox(0.9, 2.4, 0.9, 0xef4444, 1.4, 1.2, 0.3);
+        const puff = new THREE.Mesh(
+          new THREE.SphereGeometry(0.32, 8, 8),
+          new THREE.MeshStandardMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.65 })
+        );
+        puff.position.set(1.4, 2.7, 0.3);
+        grp.add(puff);
+        smokeParticles.push(puff);
+      } else if (b.type === 'gedung') {
+        addBox(1.9, 3.6, 1.8, 0xef4444, 0, 1.8, 0);
+        addBox(0.95, 2.2, 1.8, 0x22d3ee, -1.45, 1.1, 0);
+        addBox(0.95, 2.2, 1.8, 0x22d3ee, 1.45, 1.1, 0);
+      } else if (b.type === 'patung_merdeka') {
+        addBox(1.8, 0.9, 1.8, 0x22d3ee, -2.8, 0.45, 0);
+        addBox(1.8, 1.3, 1.8, 0x22c55e, -0.95, 0.65, 0);
+        addBox(1.8, 1.6, 1.8, 0x2563eb, 0.95, 0.8, 0);
+        addBox(1.8, 0.9, 1.8, 0x22d3ee, 2.8, 0.45, 0);
+        addBox(0.6, 2.2, 0.6, 0xfacc15, 0, 2.5, 0);
+      }
+
+      if (b.status === 'ILLEGAL') {
+        const wire = new THREE.Mesh(
+          new THREE.BoxGeometry(w + 0.15, 2.5, h + 0.15),
+          new THREE.MeshBasicMaterial({ color: 0xef4444, wireframe: true })
+        );
+        wire.position.set(0, 1.25, 0);
+        grp.add(wire);
+      }
+      return grp;
+    }
+
+    function updateSkyAndLighting(hour, pollution) {
+      // Visual 24-hour sky replacing postponed physical LEDs
+      const isNight = (hour < 6 || hour >= 19);
+      const isDawnDusk = (hour === 6 || hour === 7 || hour === 17 || hour === 18);
+      let skyHex = 0x1e3a5f;
+      if (isNight) {
+        skyHex = 0x090d1a;
+        sunLight.intensity = 0.45;
+        sunLight.color.setHex(0x93c5fd);
+      } else if (isDawnDusk) {
+        skyHex = 0x451a2b;
+        sunLight.intensity = 1.1;
+        sunLight.color.setHex(0xfb923c);
+      } else {
+        skyHex = 0x0f2942;
+        sunLight.intensity = 1.7;
+        sunLight.color.setHex(0xfffbeb);
+      }
+      scene.background.setHex(skyHex);
+      scene.fog.color.setHex(skyHex);
+      scene.fog.density = 0.008 + Math.min(pollution, 150) * 0.00014;
+    }
+
+    function renderCity(state) {
+      latestState = state;
+      while (cityGroup.children.length) cityGroup.remove(cityGroup.children[0]);
+      smokeParticles.length = 0;
+
+      landBMat.color.setHex(state.blockBUnlocked ? 0xca8a04 : 0x334155);
+
+      (state.buildings || []).forEach(b => {
+        cityGroup.add(createBuildingMesh(b));
+      });
+
+      updateSkyAndLighting(state.gameHour || 8, state.cityPollution || 0);
+
+      // Update HUD
+      document.getElementById('st-money').textContent = `Rp ${Number(state.money).toLocaleString('id-ID')}`;
+      document.getElementById('st-pop').textContent = `${state.population} / ${state.maxPopulation}`;
+      document.getElementById('st-energy').textContent = `${state.energyProduced} / ${state.energyConsumed}`;
+      document.getElementById('st-hap').textContent = `${Math.round(state.happiness)}%`;
+      document.getElementById('st-pol').textContent = `${Number(state.cityPollution).toFixed(1)}`;
+      const hh = String(state.gameHour).padStart(2, '0');
+      document.getElementById('st-time').textContent = `M${state.gameMonth} D${state.gameDay} ${hh}:00`;
+
+      [1, 6, 12].forEach(s => {
+        document.getElementById(`spd-${s}`).classList.toggle('active', state.speedMultiplier === s);
+      });
+
+      const mayorBadge = document.getElementById('mayor-badge');
+      mayorBadge.style.display = state.mayorOnSite ? 'inline-block' : 'none';
+
+      const btnB = document.getElementById('btn-landb');
+      btnB.disabled = !!state.blockBUnlocked;
+      btnB.textContent = state.blockBUnlocked ? 'Land B Unlocked' : 'Unlock Land B (Rp 1,500)';
+
+      // Sensors
+      const la = state.landA || {};
+      const lb = state.landB || {};
+      document.getElementById('la-temp').textContent = la.temp !== undefined ? `${la.temp.toFixed(1)} °C` : '--';
+      document.getElementById('la-hum').textContent = la.hum !== undefined ? `${la.hum.toFixed(0)} %` : '--';
+      document.getElementById('la-mq').textContent = la.mqRaw !== undefined ? `${la.mqRaw} (pol ${Number(la.mqPol || 0).toFixed(1)})` : '--';
+
+      document.getElementById('lb-status').textContent = state.blockBUnlocked ? (state.blockBOnline ? 'Online (Mesh)' : 'Unlocked (Waiting)') : 'Locked (Standby)';
+      document.getElementById('lb-temp').textContent = lb.temp !== undefined ? `${lb.temp.toFixed(1)} °C` : '--';
+      document.getElementById('lb-hum').textContent = lb.hum !== undefined ? `${lb.hum.toFixed(0)} %` : '--';
+      document.getElementById('lb-mq').textContent = lb.mqRaw !== undefined ? `${lb.mqRaw} (pol ${Number(lb.mqPol || 0).toFixed(1)})` : '--';
+
+      document.getElementById('ev-name').textContent = state.activeEvent || 'Normal';
+      document.getElementById('ev-count').textContent = `${state.eventsThisMonth || 0} / 3`;
+
+      const warns = [];
+      if (state.blackoutActive) warns.push('BLACKOUT');
+      if (state.anarchyActive) warns.push('ANARCHY');
+      if (state.extremeClimate) warns.push('EXTREME CLIMATE');
+      document.getElementById('warn-flags').textContent = warns.length ? warns.join(', ') : 'None';
+      document.getElementById('alert-box').textContent = state.alert || 'Ready.';
+
+      // Update permit badges
+      const perms = state.pendingPermits || {};
+      SPECS.forEach(sp => {
+        const el = document.getElementById(`perm-${sp.id}`);
+        if (el) {
+          const n = perms[sp.id] || 0;
+          el.textContent = n > 0 ? `${n} ready` : '';
+          el.style.display = n > 0 ? 'inline-block' : 'none';
+        }
+      });
+    }
+
+    // Build menu buttons
+    const buildList = document.getElementById('build-list');
+    SPECS.forEach(sp => {
+      const btn = document.createElement('button');
+      btn.className = 'build-btn';
+      btn.innerHTML = `<div><strong>${sp.name} (${sp.size})</strong><small>${sp.note}</small></div>
+                       <div style="text-align:right;"><div>Rp ${sp.cost.toLocaleString('id-ID')}</div><span id="perm-${sp.id}" class="perm-pill" style="display:none;"></span></div>`;
+      btn.onclick = () => sendCmd({ cmd: 'BUY', type: sp.id });
+      buildList.appendChild(btn);
+    });
+
+    // Click picking for Sell Inspector
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(cityGroup.children, true);
+      if (hits.length > 0) {
+        let obj = hits[0].object;
+        while (obj && !obj.userData.building) obj = obj.parent;
+        if (obj && obj.userData.building) {
+          selectedBuilding = obj.userData.building;
+          document.getElementById('insp-title').textContent = `${selectedBuilding.name} #${selectedBuilding.id}`;
+          document.getElementById('insp-meta').textContent = `Grid (${selectedBuilding.gx}, ${selectedBuilding.gy}) • Land ${selectedBuilding.land} • ${selectedBuilding.status}`;
+          document.getElementById('insp-sell').onclick = () => {
+            sendCmd({ cmd: 'SELL', id: selectedBuilding.id });
+            document.getElementById('inspector').style.display = 'none';
+          };
+          document.getElementById('inspector').style.display = 'block';
+        }
+      }
+    });
+
+    // Networking to Node-RED
+    window.sendCmd = async function(payload) {
+      try {
+        const res = await fetch('/api/cmd', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.money !== undefined) renderCity(data);
+        }
+      } catch (err) {
+        console.error('Command error:', err);
+      }
+    };
+
+    window.simPlace = function() {
+      const type = document.getElementById('sim-type').value;
+      const gx = parseInt(document.getElementById('sim-gx').value, 10) || 0;
+      const gy = parseInt(document.getElementById('sim-gy').value, 10) || 0;
+      sendCmd({ cmd: 'SIM_PLACE', type, gx, gy });
+    };
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws/city`);
+      const badge = document.getElementById('conn-badge');
+      ws.onopen = () => {
+        badge.textContent = 'Node-RED Connected';
+        badge.className = 'badge live';
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const state = JSON.parse(ev.data);
+          badge.textContent = state._source === 'esp32' ? 'ESP32-1 Live' : 'Node-RED Sim Mode';
+          badge.className = state._source === 'esp32' ? 'badge live' : 'badge warn';
+          renderCity(state);
+        } catch (_) {}
+      };
+      ws.onclose = () => {
+        badge.textContent = 'Reconnecting...';
+        badge.className = 'badge warn';
+        setTimeout(connectWs, 2000);
+      };
+    }
+    connectWs();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+      smokeParticles.forEach((p, idx) => {
+        p.position.y = 2.6 + ((t * 0.9 + idx * 0.4) % 1.4);
+        p.material.opacity = 0.7 - (((t * 0.9 + idx * 0.4) % 1.4) / 1.4) * 0.6;
+      });
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>

@@ -3,8 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "board_mapper.h"
 #include "city_logic.h"
-#include "grid_mapper.h"
 
 static int testsPassed = 0;
 
@@ -15,189 +15,174 @@ static int testsPassed = 0;
         printf("[PASS] %s\n", #fn);                                     \
     } while (0)
 
-static void testInitialState() {
+static void testInitialStateAnd7Specs() {
     CityState s;
     initCityState(s);
-    assert(s.money == 500);
+    assert(s.money == 1000);
+    assert(s.population == 10);
+    assert(s.maxPopulation == 10);
+    assert(fabsf(s.happiness - 70.0f) < 0.01f);
     assert(s.isBlockBUnlocked == false);
-    assert(s.isBlockBOnline == false);
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        assert(s.slots[i].status == SLOT_EMPTY);
-        assert(s.slots[i].permittedType == BLDG_EMPTY);
+    assert(s.gameMonth == 1 && s.gameDay == 1 && s.gameHour == 8);
+
+    assert(getBuildingSpec(BLDG_RUMAH).w == 2 && getBuildingSpec(BLDG_RUMAH).h == 2);
+    assert(getBuildingSpec(BLDG_HUTAN).w == 2 && getBuildingSpec(BLDG_HUTAN).h == 1);
+    assert(getBuildingSpec(BLDG_PATUNG_MERDEKA).w == 8 && getBuildingSpec(BLDG_PATUNG_MERDEKA).h == 2);
+}
+
+static void testPermitsRequirementsAndVisionReconciliation() {
+    CityState s;
+    initCityState(s);
+
+    // Patung Merdeka requires >= 50 pop
+    s.money = 10000;
+    assert(purchaseBuildingPermit(s, BLDG_PATUNG_MERDEKA) == false);
+
+    // 1st Pabrik allowed (10 pop >= 10), 2nd Pabrik rejected (need 20 pop)
+    assert(purchaseBuildingPermit(s, BLDG_PABRIK) == true);
+    assert(purchaseBuildingPermit(s, BLDG_PABRIK) == false);
+
+    // Place Pabrik on Land A (gx=4, gy=4) -> activates!
+    VisionDetection d1 = {BLDG_PABRIK, 4, 4, 0.92f};
+    assert(reconcileVisionFrame(s, &d1, 1) == 1);
+    assert(s.buildings[0].status == BSTATUS_ACTIVE);
+
+    // Unpermitted Rumah on Land A (gx=10, gy=5) -> flagged ILLEGAL
+    VisionDetection d2[2] = {d1, {BLDG_RUMAH, 10, 5, 0.88f}};
+    assert(reconcileVisionFrame(s, d2, 2) == 1);
+    assert(s.buildings[1].status == BSTATUS_ILLEGAL);
+
+    // Land B detection (gy=15 > 11) ignored while locked
+    VisionDetection d3[3] = {d2[0], d2[1], {BLDG_HUTAN, 6, 15, 0.9f}};
+    reconcileVisionFrame(s, d3, 3);
+    assert(s.buildings[2].status == BSTATUS_EMPTY);
+
+    // Missing for 3 consecutive frames removes building 1 (illegal rumah)
+    for (int f = 0; f < REMOVE_MISS_FRAMES; ++f) {
+        reconcileVisionFrame(s, &d1, 1);
     }
+    assert(s.buildings[1].status == BSTATUS_EMPTY);
 }
 
-static void testPermitAndPlaceWorkflow() {
+static void testEconomyEnergyBlackoutAndBleBoost() {
     CityState s;
     initCityState(s);
+    s.money = 2000;
 
-    // Reject Land B while locked
-    int failB = requestBuildingPermit(s, BLDG_HOUSE, slotNameToIndex("B1"));
-    assert(failB == -1);
-    assert(s.money == 500);
+    // Buy PLTN (+10E) and Pabrik (+Rp100, -5E, +5 Pol)
+    assert(purchaseBuildingPermit(s, BLDG_PLTN) == true);
+    assert(purchaseBuildingPermit(s, BLDG_PABRIK) == true);
+    VisionDetection objs[2] = {
+        {BLDG_PLTN, 2, 2, 0.95f},
+        {BLDG_PABRIK, 8, 4, 0.91f}
+    };
+    reconcileVisionFrame(s, objs, 2);
+    int32_t moneyBefore = s.money;
 
-    // Approve House on A1 ($100)
-    int idx = requestBuildingPermit(s, BLDG_HOUSE, slotNameToIndex("A1"));
-    assert(idx == 0);
-    assert(s.money == 400);
-    assert(s.slots[0].status == SLOT_WAITING_PLACEMENT);
+    // Normal hourly tick: +Rp100, Energy 10 >= 5 (no blackout)
+    runHourlyTick(s);
+    assert(s.blackoutActive == false);
+    assert(s.lastHourlyMoney == 100);
+    assert(s.money == moneyBefore + 100);
 
-    // Vision sees HOUSE on A1 -> activates
-    bool changed = processVisionDetection(s, 0, BLDG_HOUSE);
-    assert(changed == true);
-    assert(s.slots[0].status == SLOT_ACTIVE);
-
-    // Approve Factory on A2 ($250)
-    int idx2 = requestBuildingPermit(s, BLDG_FACTORY, slotNameToIndex("A2"));
-    assert(idx2 == 1);
-    assert(s.money == 150);
-    assert(processVisionDetection(s, 1, BLDG_FACTORY) == true);
-    assert(s.slots[1].status == SLOT_ACTIVE);
-}
-
-static void testIllegalConstructionAndSell() {
-    CityState s;
-    initCityState(s);
-
-    // Drop a Factory on A3 without buying a permit
-    bool changed = processVisionDetection(s, slotNameToIndex("A3"), BLDG_FACTORY);
-    assert(changed == true);
-    assert(s.slots[2].status == SLOT_ILLEGAL);
-
-    // Illegal building must NOT generate income
-    s.landA = {27.0f, 60.0f, 300, 20.0f, 90.0f, true};
-    runEconomyTick(s);
-    assert(s.lastTickIncome == 0);
-    assert(s.money == 500);
-
-    // Remove illegal brick -> returns to EMPTY
-    assert(processVisionDetection(s, 2, BLDG_EMPTY) == true);
-    assert(s.slots[2].status == SLOT_EMPTY);
-
-    // Buy House on A1 ($100), verify, then sell for 50% ($50)
-    assert(requestBuildingPermit(s, BLDG_HOUSE, 0) == 0);
-    assert(s.money == 400);
-    processVisionDetection(s, 0, BLDG_HOUSE);
-    assert(sellBuildingSlot(s, 0) == true);
-    assert(s.money == 450);
-    assert(s.slots[0].status == SLOT_WAITING_REMOVAL);
-    processVisionDetection(s, 0, BLDG_EMPTY);
-    assert(s.slots[0].status == SLOT_EMPTY);
-}
-
-static void testEconomySmogSolarNightAndBleBoost() {
-    CityState s;
-    initCityState(s);
-    s.sunPhase = 35; // Noon (daytime)
-    s.landA = {28.0f, 55.0f, 350, 20.0f, 100.0f, true};
-
-    // Place House on A1 ($100) and Solar on A4 ($300) -> $100 left
-    assert(requestBuildingPermit(s, BLDG_HOUSE, 0) == 0);
-    processVisionDetection(s, 0, BLDG_HOUSE);
-    assert(requestBuildingPermit(s, BLDG_SOLAR, 3) == 3);
-    processVisionDetection(s, 3, BLDG_SOLAR);
-    assert(s.money == 100);
-
-    // Tick at bright Noon: House (+20) + Solar (+30 * 100%) = +50
-    runEconomyTick(s);
-    assert(s.lastTickIncome == 50);
-    assert(s.money == 150);
-    // UHI: 2 active non-park buildings, 0 parks => +1.0C
-    assert(fabsf(s.effectiveTempA - 29.0f) < 0.01f);
-
-    // Enable Mayor BLE boost (+10%): 50 * 1.10 = 55
+    // BLE Mayor On-Site (+10%): +Rp110
     s.mayorOnSite = true;
-    runEconomyTick(s);
-    assert(s.lastTickIncome == 55);
+    runHourlyTick(s);
+    assert(s.lastHourlyMoney == 110);
 
-    // Switch to Night (phase 85, LDR 10%): Solar = 0, House = 20 * 1.1 = 22, Streetlights = -10 => net +12
-    s.sunPhase = 85;
-    s.landA.ldrPct = 10.0f;
-    runEconomyTick(s);
-    assert(s.isNight == true);
-    assert(s.lastTickIncome == 12);
-
-    // Trigger Smog (MQ AQI = 160 > 150) at Noon without Mayor boost
-    s.mayorOnSite = false;
-    s.sunPhase = 35;
-    s.landA.ldrPct = 100.0f;
-    s.landA.mqAqi = 160.0f;
-    runEconomyTick(s);
-    // House halved (20/2 = 10) + Solar (30) = +40
-    assert(s.cityAqi > 150.0f);
-    assert(s.lastTickIncome == 40);
+    // Remove PLTN -> Blackout (0 < 5), income halved: 100/2 = 50, +10% = 55
+    for (int f = 0; f < REMOVE_MISS_FRAMES; ++f) {
+        reconcileVisionFrame(s, &objs[1], 1);
+    }
+    runHourlyTick(s);
+    assert(s.blackoutActive == true);
+    assert(s.lastHourlyMoney == 55);
 }
 
-static void testLandBExpansionAndHybridAqi() {
+static void testDht11ClimateAndAnarchyPenalties() {
     CityState s;
     initCityState(s);
-    s.money = 1200;
-    s.landA = {26.0f, 60.0f, 300, 30.0f, 80.0f, true};
-    s.landB = {29.0f, 58.0f, 400, 50.0f, 80.0f, true};
+    s.money = 2000;
+    assert(purchaseBuildingPermit(s, BLDG_PLTN) == true);
+    VisionDetection pltn = {BLDG_PLTN, 2, 2, 0.9f};
+    reconcileVisionFrame(s, &pltn, 1);
 
-    // Masked B1 detection ignored before unlock
-    assert(processVisionDetection(s, slotNameToIndex("B1"), BLDG_HOUSE) == false);
-    assert(s.slots[4].status == SLOT_EMPTY);
+    // Extreme heat (39 C) -> -40% PLTN energy (6 instead of 10), -6 Hap, -2 Pop mortality
+    s.landA = {39.0f, 60.0f, 300, 10.0f, true};
+    runHourlyTick(s);
+    assert(s.extremeClimate == true);
+    assert(s.energyProduced == 6);
+    assert(s.population == 8);
+    assert(fabsf(s.happiness - 64.0f) < 0.01f);
 
-    // Unlock Land B ($1000)
+    // Force Anarchy (<30 happiness) -> -2 Pop mortality & anarchyActive=true
+    s.landA = {27.0f, 60.0f, 300, 10.0f, true};
+    s.happiness = 20.0f;
+    runHourlyTick(s);
+    assert(s.anarchyActive == true);
+    assert(s.population == 6);
+}
+
+static void testLandBUnlockDailyPopAndMonthlyEvents() {
+    CityState s;
+    initCityState(s);
+    s.money = 3000;
+
+    // Buy Land B (Rp 1500) + Rumah (Rp 200) -> +10 MaxPop (20), +5 move-in (15)
     assert(purchaseLandB(s) == true);
-    assert(s.money == 200);
-    assert(s.isBlockBUnlocked == true);
+    assert(s.money == 1500);
+    assert(purchaseBuildingPermit(s, BLDG_RUMAH) == true);
+    VisionDetection rumahB = {BLDG_RUMAH, 6, 16, 0.9f};
+    reconcileVisionFrame(s, &rumahB, 1);
+    assert(s.maxPopulation == 20);
+    assert(s.population == 15);
 
-    // Now B1 accepts permit & detection
-    assert(requestBuildingPermit(s, BLDG_HOUSE, slotNameToIndex("B1")) == 4);
-    assert(processVisionDetection(s, 4, BLDG_HOUSE) == true);
-    assert(s.slots[4].status == SLOT_ACTIVE);
+    // Sell Rumah -> 50% refund (+Rp 100)
+    uint16_t rid = s.buildings[0].id;
+    assert(sellBuildingById(s, rid) == true);
+    assert(s.money == 1400);
 
-    // Hybrid AQI averages Land A (30) + Land B (50) = 40 + 2 (1 House) = 42
-    float aqi = computeHybridAQI(s);
-    assert(fabsf(aqi - 42.0f) < 0.01f);
+    // Run 30 days (720 hours) -> must trigger >= 3 random events in month 1
+    CityState evTest;
+    initCityState(evTest);
+    int maxEventsSeen = 0;
+    for (int h = 0; h < 720; ++h) {
+        runHourlyTick(evTest);
+        if (evTest.eventsThisMonth > maxEventsSeen) {
+            maxEventsSeen = evTest.eventsThisMonth;
+        }
+    }
+    assert(maxEventsSeen >= 3);
 }
 
-static void testSunPwmCrossfade() {
-    uint8_t w = 0, y = 0;
-    bool night = false;
+static void testBoardMapperAndDeduplication() {
+    uint8_t gx = 0, gy = 0;
+    assert(mapNormToGrid(0.10f, 0.10f, gx, gy) == true);
+    assert(isLandBCoord(gy) == false);
 
-    computeSunPwm(10, w, y, night); // Dawn
-    assert(!night && y > w);
+    assert(mapNormToGrid(0.80f, 0.85f, gx, gy) == true);
+    assert(isLandBCoord(gy) == true);
+    assert(gx >= 15 && gy >= 17);
 
-    computeSunPwm(35, w, y, night); // Noon
-    assert(!night && w == 255 && y == 60);
-
-    computeSunPwm(70, w, y, night); // Dusk
-    assert(!night && y > w);
-
-    computeSunPwm(90, w, y, night); // Night
-    assert(night && w == 0 && y == 50);
-}
-
-static void testGridMapperAndDebouncer() {
-    assert(mapCentroidToSlot(0.15f, 0.25f) == 0); // A1
-    assert(mapCentroidToSlot(0.35f, 0.25f) == 1); // A2
-    assert(mapCentroidToSlot(0.15f, 0.75f) == 2); // A3
-    assert(mapCentroidToSlot(0.35f, 0.75f) == 3); // A4
-    assert(mapCentroidToSlot(0.60f, 0.25f) == 4); // B1
-    assert(mapCentroidToSlot(0.85f, 0.25f) == 5); // B2
-    assert(mapCentroidToSlot(0.60f, 0.75f) == 6); // B3
-    assert(mapCentroidToSlot(0.85f, 0.75f) == 7); // B4
-    assert(mapCentroidToSlot(0.50f, 0.50f) == -1); // Seam gap
-
-    SlotDebouncer db(3);
-    assert(db.update(0, BLDG_FACTORY) == false); // frame 1
-    assert(db.update(0, BLDG_FACTORY) == false); // frame 2
-    assert(db.update(0, BLDG_FACTORY) == true);  // frame 3 -> stable!
-    assert(db.stableType(0) == BLDG_FACTORY);
-    assert(db.update(0, BLDG_FACTORY) == false); // steady-state
+    // Deduplicate two nearby FOMO boxes for same building
+    VisionDetection raw[3] = {
+        {BLDG_GEDUNG, 10, 6, 0.72f},
+        {BLDG_GEDUNG, 11, 6, 0.91f},
+        {BLDG_SUNGAI, 2, 14, 0.85f}
+    };
+    VisionDetection out[MAX_BUILDINGS];
+    int n = deduplicateDetections(raw, 3, out, MAX_BUILDINGS);
+    assert(n == 2);
+    assert(out[0].type == BLDG_GEDUNG && out[0].gx == 11);
 }
 
 int main() {
-    RUN_TEST(testInitialState);
-    RUN_TEST(testPermitAndPlaceWorkflow);
-    RUN_TEST(testIllegalConstructionAndSell);
-    RUN_TEST(testEconomySmogSolarNightAndBleBoost);
-    RUN_TEST(testLandBExpansionAndHybridAqi);
-    RUN_TEST(testSunPwmCrossfade);
-    RUN_TEST(testGridMapperAndDebouncer);
+    RUN_TEST(testInitialStateAnd7Specs);
+    RUN_TEST(testPermitsRequirementsAndVisionReconciliation);
+    RUN_TEST(testEconomyEnergyBlackoutAndBleBoost);
+    RUN_TEST(testDht11ClimateAndAnarchyPenalties);
+    RUN_TEST(testLandBUnlockDailyPopAndMonthlyEvents);
+    RUN_TEST(testBoardMapperAndDeduplication);
 
     printf("\nAll %d unit tests passed!\n", testsPassed);
     return 0;
