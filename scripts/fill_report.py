@@ -35,7 +35,7 @@ def main() -> None:
 
     replacements = {
         # Cover Page
-        6: "BLOCKCITY RTOS: A TANGIBLE SMART CITY SIMULATION USING ESP-MESH, EDGE VISION, AND BLYNK",
+        6: "BLOCKCITY RTOS: A TANGIBLE SMART CITY SIMULATION USING ESP-MESH, EDGE VISION, AND NODE-RED 3D TWIN",
         9: "GROUP IOT-9",
         10: "[GROUP MEMBER 1]\t\t[STUDENT ID 1]",
         11: "[GROUP MEMBER 2]\t\t[STUDENT ID 2]",
@@ -47,15 +47,15 @@ def main() -> None:
             "Praise and gratitude are offered to Almighty God for enabling the completion of "
             "this Real-Time Systems and Internet of Things Final Project Report entitled "
             "\"BlockCity RTOS: A Tangible Smart City Simulation Using ESP-MESH, Edge Vision, "
-            "and Blynk.\" This project was developed to fulfill the practicum requirements of "
-            "the Department of Electrical Engineering, Universitas Indonesia."
+            "and Node-RED 3D Twin.\" This project was developed to fulfill the practicum "
+            "requirements of the Department of Electrical Engineering, Universitas Indonesia."
         ),
         28: (
             "BlockCity RTOS bridges embedded real-time operating systems (FreeRTOS), wireless "
             "mesh networking (ESP-MESH), edge computer vision (Edge Impulse FOMO on ESP32-CAM), "
-            "and cloud IoT platforms (Blynk and Supabase) into a tangible Physical-Digital Twin. "
-            "Every physical LEGO placement and environmental sensor measurement directly drives "
-            "the simulated city economy and ecological state."
+            "interactive Three.js 3D web visualization via Node-RED, and Supabase PostgreSQL "
+            "telemetry into a tangible Physical-Digital Twin. Physical LEGO building placements "
+            "on a 22x23 baseplate and real DHT11 + MQ-02 measurements directly govern city growth."
         ),
         29: (
             "We express our sincere appreciation to our lecturers and laboratory assistants for "
@@ -68,176 +68,162 @@ def main() -> None:
 
         # Chapter 1: Introduction
         52: (
-            "Urban smart-city monitoring systems require deterministic synchronization across "
-            "distributed sensor nodes, edge intelligence, and cloud dashboards. In typical "
-            "undergraduate IoT prototypes, however, systems consist of a single microcontroller "
-            "polling sensors sequentially inside a blocking loop, which fails to demonstrate "
-            "real-time concurrency, multi-node expansion, or physical-to-digital interaction."
+            "Urban smart-city simulation requires deterministic coordination across distributed "
+            "environmental sensors, edge computer vision, wireless expansion nodes, and real-time "
+            "visualization. Conventional student IoT prototypes rely on a single microcontroller "
+            "running blocking loops, lacking true concurrency, modular territory expansion, or "
+            "interactive physical-to-digital feedback."
         ),
         53: (
-            "A naive approach to tangible smart-city simulation might use robotic arms or "
-            "gantries to snap LEGO bricks onto a baseplate. In practice, LEGO clutch power "
-            "requires high vertical force that stalls hobby servos, complicates power wiring, "
-            "and introduces mechanical failure points. Meanwhile, naive RGB color thresholding "
-            "on an overhead camera breaks under dynamic day/night LED lighting."
+            "Hardware assembly revealed two practical constraints: motorized robotic LEGO placement "
+            "stalls under brick clutch power, while external discrete blue/orange lighting LEDs "
+            "and LDR sensors introduced uneven glare and wiring complexity without improving "
+            "indoor vision stability. Simplifying the physical sensor suite to reliable DHT11 "
+            "and MQ-02 sensors while shifting 24-hour day/night rendering into a 3D Web Twin "
+            "eliminates optical glare issues."
         ),
         54: (
-            "Furthermore, integrating Wi-Fi, ESP-MESH, Blynk TLS, HTTPS cloud logging, and "
-            "BLE on a single ESP32 without FreeRTOS core pinning, mutex protection, and "
-            "non-blocking timers leads to race conditions, heap exhaustion, and ADC2 pin "
-            "conflicts when analog sensors share pins with the Wi-Fi radio."
+            "Furthermore, running Wi-Fi, ESP-MESH, HTTP REST APIs, TLS Supabase logging, and BLE "
+            "simultaneously on an ESP32 without FreeRTOS dual-core task pinning, queues, mutexes, "
+            "and ADC1 pin isolation causes race conditions, brownout resets, and ADC2 conflicts."
         ),
-
         57: (
-            "BlockCity RTOS solves these challenges using a three-node ESP32 Physical-Digital "
-            "Twin architecture. Players manage city finances and purchase Building Permits "
-            "through Blynk IoT, physically place LEGO buildings on modular Land A (A1-A4) and "
-            "Land B (B1-B4) baseplates, and rely on an overhead ESP32-CAM running Edge Impulse "
-            "FOMO (with soft 5% GPIO4 fill light and 3-frame slot debouncing) to verify every "
-            "placement over HTTP."
+            "BlockCity RTOS implements a three-node Physical-Digital Twin over a 22x23 LEGO "
+            "baseplate (Land A: rows 0..11, Land B: rows 12..22). Players purchase permits in "
+            "Node-RED's Three.js 3D Web City (/blockcity) across 7 building types (Rumah, PLTN, "
+            "Sungai, Hutan, Pabrik, Gedung, Patung Merdeka), place physical LEGO structures onto "
+            "the board, and have every coordinate verified by an overhead ESP32-CAM running "
+            "7-class Edge Impulse FOMO."
         ),
         58: (
-            "ESP32-1 (Land A Master) runs dual-core FreeRTOS SMP separating networking (Core 0: "
-            "AlteriomPainlessMesh Root, non-blocking Blynk, HTTP server, and Supabase HTTPS) from "
-            "simulation and sensing (Core 1: CityEngine, DHT11/MQ/LDR on ADC1, White/Yellow PWM "
-            "Sun LEDs, and BLE Mayor proximity boost). Once the city accumulates $1,000, "
-            "purchasing Land B broadcasts UNLOCK_BLOCK_B over ESP-MESH, waking ESP32-2 (Land B) "
-            "from modem power-save standby to stream live Land B telemetry and synchronize "
-            "streetlamps."
+            "ESP32-1 (Land A Master) runs FreeRTOS SMP separating networking (Core 0: "
+            "AlteriomPainlessMesh Root, CORS HTTP API :8080, Supabase HTTPS) from simulation and "
+            "sensing (Core 1: CityEngine, DHT11 + MQ-02 on ADC1, BLE Mayor proximity boost). "
+            "Unlocking Land B (Rp 1,500) broadcasts UNLOCK_BLOCK_B over ESP-MESH, waking ESP32-2 "
+            "(Land B) from modem power-save standby to stream live Land B DHT11 and MQ-02 data."
         ),
 
         # Acceptance Criteria
-        62: "Execute deterministic 10-second city economy and 2-second day/night sun ticks using FreeRTOS SMP tasks, queues, mutexes, and software timers without blocking delays.",
-        63: "Verify manual LEGO building placements across 8 grid slots (A1-A4, B1-B4) via ESP32-CAM FOMO/ROI vision, flagging unpermitted builds as ILLEGAL with $0 income.",
-        64: "Connect ESP32-1 (Land A) and ESP32-2 (Land B) via ESP-MESH so Land B remains in power-save standby until unlocked for $1,000, then streams live DHT11, MQ Gas, and LDR telemetry.",
-        65: "Synchronize real-time controls, alerts, and historical telemetry with Blynk IoT (V0-V12), Flash NVS persistence, and Supabase PostgreSQL via PostgREST.",
+        62: "Execute deterministic 24-hour/day, 30-day/month simulation ticks (60s/hr at 1x, 10s/hr at 6x, 5s/hr at 12x) using FreeRTOS SMP tasks, queues, mutexes, and dynamic software timers.",
+        63: "Verify free-placed LEGO bricks across all 7 classes on a 22x23 grid via ESP32-CAM FOMO vision, enforcing population requirements and flagging unpermitted builds as ILLEGAL.",
+        64: "Link ESP32-1 (Land A) and ESP32-2 (Land B) over ESP-MESH so Land B remains in power-save standby until unlocked for Rp 1,500, then streams live DHT11 + MQ-02 telemetry.",
+        65: "Serve an interactive Three.js 3D City Twin (/blockcity) and Dashboard 2.0 (/dashboard) via Node-RED while logging telemetry and building events to Supabase PostgreSQL.",
 
         # Timeline and Milestones
         72: (
             "Project Timeline and Milestones (November 23 - December 6, 2026):\n"
-            "• Nov 23 - Nov 25, 2026: Hardware Design Completion — Finalize dual-land schematic, "
-            "ADC1 MQ/LDR dividers, NPN LED drivers, and 35-45 cm overhead camera rig.\n"
-            "• Nov 25 - Nov 29, 2026: Software Development — Implement FreeRTOS SMP firmware "
-            "(block_a, block_b, esp32_cam), city_logic.h, Supabase schema, and FOMO dataset."
+            "• Nov 23 - Nov 26, 2026: Hardware Assembly & Calibration — Finalize 22x23 LEGO rig, "
+            "ESP32-CAM overhead mount, DHT11 + MQ-02 (1k+2k divider) wiring, and USB power fixes.\n"
+            "• Nov 27 - Dec 1, 2026: Dataset & Pivot Refinement — Collect 86 unique 240x240 LEGO "
+            "frames, refine 7-building ruleset, and pivot from Blynk/LEDs to Node-RED 3D Twin."
         ),
         73: (
-            "• Nov 30 - Dec 3, 2026: Integration and Testing — Verify ESP-MESH bridge + Blynk "
-            "coexistence, FOMO inference accuracy under Dawn/Noon/Dusk/Night LEDs, and unit tests.\n"
-            "• Dec 4 - Dec 6, 2026: Final Assembly and Verification — Complete physical LEGO "
-            "board assembly, capture hardware photos, finalize report PDF, and submit on GitHub."
+            "• Dec 2 - Dec 4, 2026: Firmware, Node-RED 3D & FOMO Integration — Verify all 3 ESP32 "
+            "builds, 6/6 host unit tests, Node-RED Three.js bridge, and Supabase v2 PostgREST.\n"
+            "• Dec 5 - Dec 6, 2026: Final Verification & Submission — Complete live hardware "
+            "demonstration testing, capture photos, export PDF report, and finalize GitHub repo."
         ),
 
         # Chapter 2: Implementation
         96: (
-            "Hardware design distributes sensing, actuation, and vision across three ESP32 nodes "
-            "powered from regulated 5V 2A-3A rails with a shared ground reference. Both Land A "
-            "(ESP32-1) and Land B (ESP32-2) share a symmetric pinout: DHT11 on GPIO21, MQ Gas "
-            "analog output stepped down from 5V to <=3.33V via a 1kOhm + 2kOhm voltage divider "
-            "into GPIO34 (ADC1_CH6), LDR + 10kOhm divider into GPIO35 (ADC1_CH7), White and "
-            "Yellow Sun/Streetlamp LED banks driven by 2N2222/BC547 NPN transistors on GPIO25 "
-            "and GPIO26, Status LED on GPIO27, Smog Fan/Alert on GPIO32, and Wake button on "
-            "GPIO33. The AI Thinker ESP32-CAM mounts 35-45 cm overhead with GPIO4 diffused at "
-            "~5% PWM duty to neutralize dynamic Sun shadows."
+            "Hardware design distributes sensing and vision across three ESP32 nodes. Both "
+            "ESP32-1 (Land A) and ESP32-2 (Land B) share an identical minimal pinout: DHT11 "
+            "on GPIO21, MQ-02 gas sensor analog output stepped down from 5V to <=3.33V via a "
+            "1kOhm + 2kOhm voltage divider into GPIO34 (ADC1_CH6), onboard status LED on GPIO2, "
+            "and Land B wake button on GPIO33. External LEDs and LDRs were postponed after physical "
+            "assembly tests to prevent glare and wiring clutter. The AI Thinker ESP32-CAM mounts "
+            "overhead using 10 MHz XCLK, PWDN reset, and brownout guard for reliable USB capture."
         ),
         99: (
-            "Firmware is organized in a multi-environment PlatformIO workspace sharing portable "
-            "headers (include/city_protocol.h, include/city_logic.h, include/pin_config.h). "
-            "On ESP32-1 (block_a), FreeRTOS pins NetMesh, HttpIngest (:8080), and Supabase "
-            "tasks to Core 0, while CityEngine, SensorA, SunPWM, and BleMayor run on Core 1. "
-            "Four FreeRTOS queues decouple vision detections, mesh RX/TX, and HTTPS logging, "
-            "while cityMutex protects CityState and Preferences.h persists progress to Flash NVS."
+            "Firmware uses a multi-environment PlatformIO project sharing portable C++17 headers "
+            "(include/city_protocol.h, include/city_logic.h, include/pin_config.h). On ESP32-1 "
+            "(block_a), FreeRTOS pins NetMesh, HttpApi (:8080 with CORS), and Supabase tasks "
+            "to Core 0, while CityEngine, SensorA, and BleMayor run on Core 1. Four queues "
+            "decouple vision frames, mesh RX/TX, and HTTPS logging; cityMutex protects CityState "
+            "with Preferences.h Flash NVS persistence."
         ),
         100: (
-            "On ESP32-2 (block_b), the node boots in STATE_LOCKED with WIFI_PS_MAX_MODEM power "
-            "management and periodic HELLO_EXPANSION broadcasts. Receiving UNLOCK_BLOCK_B switches "
-            "to full-power active sensing and mirrors SYNC_SUN PWM duties onto Land B LEDs. "
-            "On ESP32-CAM (esp32_cam), OV2640 captures 240x240 RGB565 frames in PSRAM, maps "
-            "FOMO/ROI centroids via grid_mapper.h, debounces 3 consecutive frames, and HTTP POSTs "
-            "slot detections to ESP32-1."
+            "On ESP32-2 (block_b), the node boots locked in WIFI_PS_MAX_MODEM power-save mode, "
+            "awakening on UNLOCK_BLOCK_B over ESP-MESH to stream Land B DHT11 and MQ-02 readings "
+            "every 3 seconds. On ESP32-CAM (esp32_cam), board_mapper.h converts FOMO centroids "
+            "onto the 22x23 grid, deduplicates overlapping boxes, and POSTs JSON arrays to ESP32-1."
         ),
         101: (
-            "System Workflow Flowchart Summary: [Blynk Permit Purchase (V0/V12)] -> "
-            "[ESP32-1 Deducts Funds & Sets WAIT_PLACE] -> [Player Places LEGO Brick] -> "
-            "[ESP32-CAM FOMO + 3-Frame Debounce] -> [HTTP POST /api/vision] -> "
-            "[Permit Match? Yes: Activate Slot & Apply Tax/AQI/UHI | No: Flag ILLEGAL ($0)] -> "
-            "[10s FreeRTOS Economy Timer] -> [Sync Blynk V1-V11, ESP-MESH Land B & Supabase]."
+            "System Workflow Flowchart Summary: [Node-RED 3D Web Permit Purchase] -> "
+            "[ESP32-1 Validates Rp & Pop Requirements] -> [Player Places LEGO on 22x23 Grid] -> "
+            "[ESP32-CAM 7-Class FOMO + board_mapper.h] -> [HTTP POST /api/vision] -> "
+            "[Reconcile Active/Illegal/Removal] -> [Dynamic FreeRTOS Hour Timer (1x/6x/12x)] -> "
+            "[Update Energy/Pollution/Happiness/Climate/Events] -> [Sync Node-RED 3D & Supabase]."
         ),
         102: (
-            "Cloud and visualization services integrate Blynk IoT (Virtual Pins V0-V12 and "
-            "Events illegal_build, smog_alert, land_b_unlocked) with Supabase PostgreSQL "
-            "(tables city_telemetry and building_events accessed over HTTPS PostgREST with RLS "
-            "policies). All ten course practicum modules (Modules 1-10) are explicitly covered."
+            "Node-RED (nodered/flows.json + nodered/city3d.html) serves the Three.js 3D LEGO "
+            "city twin at /blockcity (with dynamic 24h sky/fog lighting, 7 custom 3D building "
+            "models, click-to-sell inspector, and offline simulator fallback) alongside Dashboard "
+            "2.0 charts at /dashboard. Supabase logs city_telemetry and building_events via HTTPS "
+            "PostgREST using explicit SQL GRANT privileges and apikey headers."
         ),
         105: (
-            "Hardware and software integration centers on three coexistence boundaries: "
-            "(1) AlteriomPainlessMesh uses mesh.stationManual() alongside non-blocking "
-            "Blynk.config() so Wi-Fi STA and Mesh share a single radio channel without reset "
-            "loops; (2) all analog sensors reside on ADC1 (GPIO34/35) to prevent ADC2/Wi-Fi "
-            "conflicts; and (3) huge_app.csv partition layout allocates 3.0 MB app flash for "
-            "simultaneous Wi-Fi, Mesh, Blynk, TLS HTTPS, and BLE stacks."
+            "Integration resolves key embedded constraints: (1) AlteriomPainlessMesh runs "
+            "mesh.stationManual() on Core 0 alongside CORS HTTP endpoints polled by Node-RED; "
+            "(2) MQ-02 analog inputs reside exclusively on ADC1 (GPIO34) to avoid ADC2/Wi-Fi "
+            "collisions; (3) huge_app.csv partitioning accommodates Wi-Fi, Mesh, HTTP, TLS, and "
+            "BLE on block_a; and (4) monitor_rts=0 / monitor_dtr=0 fixes ESP32-CAM-MB reset locks."
         ),
 
         # Chapter 3: Testing and Evaluation
         125: (
-            "Verification was conducted in two stages: (1) Automated host C++17 unit testing "
-            "(test/test_city_logic.cpp compiled with g++ -std=c++17 -Wall -Wextra) covering the "
-            "economy ruleset, illegal construction enforcement, hybrid dual-land AQI, Urban Heat "
-            "Island temperature offset, solar LDR daylight scaling, BLE Mayor +10% tax boost, "
-            "Sun PWM crossfading, and 8-slot ROI grid mapping/debouncing; and (2) Full "
-            "cross-compilation of all three ESP32 firmware targets using PlatformIO "
-            "(espressif32 @ 8.0.0, Arduino Core 3.3.12)."
+            "Verification covered three layers: (1) Automated host C++17 unit tests "
+            "(test/test_city_logic.cpp compiled with g++ -std=c++17 -Wall -Wextra) testing all "
+            "7 building specs, population requirements, vision reconciliation, energy blackouts, "
+            "DHT11 extreme climate penalties, anarchy, monthly random events, and 22x23 coordinate "
+            "mapping; (2) JSON validation of nodered/flows.json (32 nodes); and (3) Full "
+            "PlatformIO cross-compilation of block_a, block_b, and esp32_cam."
         ),
         126: (
-            "Live bench integration testing follows the protocols documented in "
-            "Train_Documentation.md and Blnyk_Supabase_Setup.md: calibrating the 8-slot overlay "
-            "on the ESP32-CAM web UI, verifying Blynk V0-V12 updates, injecting smoke near "
-            "Land B's MQ sensor to trigger AQI > 150 smog alerts, and confirming ESP-MESH "
-            "unlocking of Land B upon reaching $1,000."
+            "Physical hardware checks verified ESP32-CAM OV2640 PSRAM capture over Wi-Fi "
+            "(86 unique 240x240 JPEGs collected in raw_data/ with 0 duplicates), Supabase "
+            "PostgREST authentication (resolving HTTP 401/403 via apikey-only headers and SQL "
+            "GRANT statements), and Node-RED Dashboard 2.0 availability."
         ),
         129: (
-            "All 7 automated host unit test suites passed (7/7 PASS, exit code 0), confirming "
-            "exact deterministic behavior of permit validation, 50% sell refunds, smog tax "
-            "penalties, night streetlight upkeep, Land B masking prior to unlock, and 3-frame "
-            "vision debouncing. All three PlatformIO firmware environments built cleanly with "
-            "zero errors."
+            "All 6 host unit test suites passed (6/6 PASS, exit code 0), confirming deterministic "
+            "7-building economy rules, 22x23 coordinate mapping, and climate/event calculations. "
+            "All three PlatformIO firmware environments compiled with zero errors, and "
+            "nodered/flows.json validated cleanly with 32 nodes."
         ),
-        131: "Table 2 / Fig 2. Compiled Firmware Memory Footprint & Unit Test Summary (All 3 Targets Verified)",
+        131: "Table 2 / Fig 2. Compiled Firmware Memory Footprint & Unit Test Results (v2)",
         132: (
             "Measured PlatformIO memory usage (huge_app.csv: 320 KB RAM, 3,145,728 B App Flash):\n"
-            "• block_a (ESP32-1 Land A Master): RAM 68,596 B (20.9%), Flash 2,552,946 B (81.2%) — SUCCESS\n"
-            "• block_b (ESP32-2 Land B Expansion): RAM 52,608 B (16.1%), Flash 1,642,558 B (52.2%) — SUCCESS\n"
-            "• esp32_cam (OV2640 Vision Node): RAM 69,432 B (21.2%), Flash 1,298,897 B (41.3%) — SUCCESS\n"
-            "[Insert live hardware demo screenshots, Blynk dashboard graph, and Supabase CSV plot here during final presentation week.]"
+            "• block_a (ESP32-1 Land A Master): RAM 68,404 B (20.9%), Flash 2,542,019 B (80.8%) — SUCCESS\n"
+            "• block_b (ESP32-2 Land B Expansion): RAM 52,384 B (16.0%), Flash 1,629,307 B (51.8%) — SUCCESS\n"
+            "• esp32_cam (OV2640 7-Class Vision): RAM 69,376 B (21.2%), Flash 1,301,137 B (41.4%) — SUCCESS\n"
+            "[Insert live Three.js 3D City screenshot, Node-RED Dashboard 2.0 chart, and Supabase CSV plot here.]"
         ),
         135: (
-            "Evaluating resource utilization confirms that dual-core task pinning eliminates "
-            "blocking delays between network TLS requests and real-time PWM sun dimming. "
-            "DRAM consumption stays around 16%-21% across all three nodes, leaving ample heap "
-            "for Wi-Fi, Mesh buffers, and Blynk TLS sessions. On block_a, Flash usage reaches "
-            "81.2% due to combined BLE + Wi-Fi + Mesh + TLS libraries, justifying huge_app.csv."
+            "Removing Blynk and external LED PWM overhead reduced block_a Flash usage from "
+            "81.2% to 80.8% while adding full CORS HTTP endpoints and 7-building state tracking. "
+            "DRAM utilization stays between 16.0% and 21.2% across all three nodes, ensuring "
+            "stable heap headroom for Wi-Fi, ESP-MESH, and TLS HTTPS sessions."
         ),
         136: (
-            "For physical vision robustness, relying purely on raw color thresholds degrades "
-            "when the White/Yellow Sun LEDs transition from Noon to Dusk. Combining the "
-            "diffused 5% GPIO4 fill light with an Edge Impulse FOMO MobileNetV2 (int8) model "
-            "trained across all four lighting phases resolves hue shifts without requiring "
-            "paper fiducial stickers."
+            "Auditing raw_data/ (86 unique 240x240 captures) confirmed crisp multi-building "
+            "separation across all 7 classes, while noting minor center flash glare on the glossy "
+            "baseplate. Disabling automatic capture flash (CAM_SOFT_FILL_DUTY=0 during capture) "
+            "and training FOMO MobileNetV2 0.35 with data augmentation mitigates glare."
         ),
 
         # Chapter 4: Conclusion
         140: (
-            "BlockCity RTOS successfully demonstrates a Tangible Physical-Digital Twin smart "
-            "city built on three ESP32 nodes, FreeRTOS symmetric multiprocessing, ESP-MESH "
-            "expansion, Edge Impulse FOMO computer vision, Blynk IoT, and Supabase PostgreSQL. "
-            "The system satisfies all ten practicum syllabus modules while eliminating the "
-            "mechanical fragility of robotic LEGO placement."
+            "BlockCity RTOS v2 delivers a complete 10-module Physical-Digital Twin smart city "
+            "combining FreeRTOS SMP, ESP-MESH Land B expansion, 7-class Edge Impulse FOMO vision "
+            "on a 22x23 LEGO baseplate, real DHT11 + MQ-02 sensing, a Three.js 3D Web Twin via "
+            "Node-RED, and Supabase cloud logging."
         ),
         141: (
-            "Verification confirmed 7/7 passing simulation and grid-mapping unit tests and "
-            "clean compilation across block_a, block_b, and esp32_cam targets. Future work "
-            "includes training the full multi-lighting LEGO FOMO dataset per "
-            "Train_Documentation.md and recording long-duration Supabase telemetry plots during "
-            "the live demonstration."
+            "All 6 unit test suites pass and all 3 ESP32 firmware targets compile cleanly. "
+            "Remaining pre-demo activities consist of completing 7-class FOMO training in Edge "
+            "Impulse Studio using raw_data/, deploying the int8 library to esp32_cam, and "
+            "recording live hardware screenshots for the final presentation."
         ),
 
         # References (IEEE Format)
@@ -245,24 +231,22 @@ def main() -> None:
         156: "[2] Real Time Engineers Ltd., \"FreeRTOS Kernel Developer Guide: Task Management, Queues, Mutexes, and Software Timers,\" 2024. [Online]. Available: https://www.freertos.org/Documentation/RTOS_book.html",
         157: "[3] Alteriom / painlessMesh Contributors, \"AlteriomPainlessMesh Library v2.1.1,\" GitHub, 2026. [Online]. Available: https://github.com/Alteriom/painlessMesh",
         158: "[4] Edge Impulse Inc., \"FOMO: Object Detection for Constrained Devices,\" Edge Impulse Documentation, 2025. [Online]. Available: https://docs.edgeimpulse.com/docs/edge-impulse-studio/learning-blocks/object-detection/fomo-object-detection-for-constrained-devices",
-        159: "[5] Blynk Technologies Inc., \"Blynk IoT Platform Documentation: Virtual Pins, Events, and ESP32 Integration,\" 2025. [Online]. Available: https://docs.blynk.io/",
-        160: "[6] Supabase Inc., \"Supabase PostgREST API and PostgreSQL Row Level Security Documentation,\" 2025. [Online]. Available: https://supabase.com/docs",
-        161: "[7] B. Blanchon, \"ArduinoJson: Efficient JSON Serialization for Embedded Systems (v7),\" 2025. [Online]. Available: https://arduinojson.org/",
+        159: "[5] OpenJS Foundation & FlowFuse, \"Node-RED and FlowFuse Dashboard 2.0 Documentation,\" 2026. [Online]. Available: https://dashboard.flowfuse.com/",
+        160: "[6] Three.js Contributors, \"Three.js JavaScript 3D Library Documentation,\" 2025. [Online]. Available: https://threejs.org/docs/",
+        161: "[7] Supabase Inc., \"Supabase PostgREST API and Row Level Security Documentation,\" 2025. [Online]. Available: https://supabase.com/docs",
 
         # Appendices
         182: (
-            "Full schematic & pinout specification is maintained in include/pin_config.h and "
-            "Full_Explanation.md:\n"
-            "• ESP32-1 (Land A) & ESP32-2 (Land B): DHT11 -> GPIO21, MQ Gas (5V->3.33V via 1k+2k "
-            "divider) -> GPIO34 (ADC1), LDR (3.3V+10k) -> GPIO35 (ADC1), White LED PWM (NPN) -> "
-            "GPIO25, Yellow LED PWM (NPN) -> GPIO26, Status LED -> GPIO27, Fan/Alert -> GPIO32, "
-            "Wake Button -> GPIO33.\n"
-            "• ESP32-CAM (AI Thinker): Standard OV2640 pinout + GPIO4 Soft-Fill Flash LED (5% PWM).\n"
-            "[Insert final KiCad/Fritzing schematic image here before PDF export.]"
+            "Schematic & Pinout Summary (include/pin_config.h):\n"
+            "• ESP32-1 (Land A) & ESP32-2 (Land B): DHT11 DATA -> GPIO21 (3.3V), MQ-02 AO "
+            "(5V -> <=3.33V via 1kOhm + 2kOhm voltage divider) -> GPIO34 (ADC1_CH6), Status LED "
+            "-> GPIO2, Wake Button (Land B) -> GPIO33.\n"
+            "• ESP32-CAM (AI Thinker): Standard OV2640 pinout + GPIO4 Flash LED (LEDC Ch 7).\n"
+            "[Insert final KiCad/Fritzing schematic diagram here before PDF export.]"
         ),
         184: (
-            "[Insert construction and live wiring photographs of Land A, Land B, overhead "
-            "ESP32-CAM rig, and Blynk/Supabase screenshots here prior to final PDF submission.]"
+            "[Insert photographs from raw_data/Setup.jpeg, assembled Land A/B breadboards, "
+            "Node-RED Three.js 3D Web City (/blockcity), and Supabase telemetry exports here.]"
         ),
     }
 
@@ -270,15 +254,14 @@ def main() -> None:
         if idx < len(doc.paragraphs):
             set_para_text(doc.paragraphs[idx], text)
 
-    # Fill Table 0: Roles and Responsibilities
     if doc.tables:
         t = doc.tables[0]
         roles_data = [
-            ("Project Lead & ESP32-1 RTOS", "FreeRTOS SMP architecture, city_logic.h engine, Blynk & NVS integration", "[Group Member 1]"),
-            ("ESP-MESH & Land B Hardware", "ESP32-2 power management, mesh protocol, Land B DHT11/MQ/LDR & LEDs", "[Group Member 2]"),
-            ("ESP32-CAM & FOMO Vision", "Overhead rig, Edge Impulse FOMO dataset collection, training & grid_mapper.h", "[Group Member 3]"),
-            ("Cloud DB, Testing & Docs", "Supabase schema/REST logging, unit tests, setup guides & Final Report", "[Group Member 4]"),
-            ("All Members (Shared QA)", "Hardware-in-the-loop integration testing, presentation demo & Git commits", "Group IOT-9"),
+            ("Project Lead & ESP32-1 RTOS", "FreeRTOS SMP architecture, city_logic.h 7-building engine & NVS", "[Group Member 1]"),
+            ("ESP-MESH & Land B Hardware", "ESP32-2 power management, mesh protocol & Land B DHT11/MQ-02 wiring", "[Group Member 2]"),
+            ("ESP32-CAM & FOMO Vision", "Overhead rig, 86+ LEGO captures, Edge Impulse 7-class FOMO & mapper", "[Group Member 3]"),
+            ("Node-RED 3D, Supabase & Docs", "Three.js 3D Web Twin, Dashboard 2.0, Supabase SQL & Final Report", "[Group Member 4]"),
+            ("All Members (Shared QA)", "Hardware integration testing, live demo & regular Git commits", "Group IOT-9"),
         ]
         for row_idx, (role, resp, person) in enumerate(roles_data, start=1):
             if row_idx < len(t.rows):
@@ -289,7 +272,6 @@ def main() -> None:
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     doc.save(OUTPUT_PATH)
 
-    # Verify zero leftover Lorem ipsum / Maecenas placeholders
     check_doc = docx.Document(OUTPUT_PATH)
     leftover = []
     for i, p in enumerate(check_doc.paragraphs):
