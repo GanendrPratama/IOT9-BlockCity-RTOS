@@ -1,9 +1,8 @@
-#include "secrets.h" // Must be included BEFORE BlynkSimpleEsp32.h
+#include "secrets.h"
 
 #include <Arduino.h>
 #include <AlteriomPainlessMesh.h>
 #include <ArduinoJson.h>
-#include <BlynkSimpleEsp32.h>
 #include <DHT.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
@@ -22,15 +21,15 @@
 #include "pin_config.h"
 
 // ============================================================================
-// BlockCity RTOS — ESP32-1 (Land A Master, Mesh Root, Blynk & Supabase GW)
+// BlockCity RTOS v2 — ESP32-1 (Land A Master, Mesh Root, Node-RED & Supabase)
+// Sensors: DHT11 (GPIO21) + MQ-02 Gas (GPIO34 ADC1)
 // Syllabus Coverage: Modules 1-5 (FreeRTOS), 6 (BLE), 7 (WiFi/HTTP),
-//                    8 (Power Mgmt Sync), 9 (Blynk/Node-RED), 10 (ESP-MESH)
+//                    8 (Power Mgmt Sync), 9 (Node-RED 3D Twin), 10 (ESP-MESH)
 // ============================================================================
 
-struct VisionEvent {
-    uint8_t slotIdx;
-    uint8_t buildingType;
-    float confidence;
+struct VisionFrameMsg {
+    uint8_t count;
+    VisionDetection objs[MAX_BUILDINGS];
 };
 
 struct MeshMessage {
@@ -39,64 +38,63 @@ struct MeshMessage {
 };
 
 struct SupabaseJob {
-    bool isEvent; // false = city_telemetry, true = building_events
-    char body[512];
+    bool isEvent;
+    char body[640];
 };
 
 // FreeRTOS Primitives (Modules 1-5)
-static SemaphoreHandle_t cityMutex = nullptr;            // [MODUL 4] Mutex
-static SemaphoreHandle_t economyTickSemaphore = nullptr; // [MODUL 5] Timer Semaphore
-static QueueHandle_t visionEventQueue = nullptr;         // [MODUL 3] Queues
+static SemaphoreHandle_t cityMutex = nullptr;          // [MODUL 4] Mutex
+static SemaphoreHandle_t hourTickSemaphore = nullptr;  // [MODUL 5] Timer Semaphore
+static QueueHandle_t visionQueue = nullptr;            // [MODUL 3] Queues
 static QueueHandle_t meshRxQueue = nullptr;
 static QueueHandle_t meshTxQueue = nullptr;
 static QueueHandle_t supabaseQueue = nullptr;
-static TimerHandle_t economyTimer = nullptr;             // [MODUL 5] Software Timers
-static TimerHandle_t sunCycleTimer = nullptr;
+static TimerHandle_t hourTimer = nullptr;              // [MODUL 5] Dynamic Software Timer
 
 // Core Objects
 static Scheduler userScheduler;
-static painlessMesh mesh;                                // [MODUL 10] ESP-MESH Root
-static WebServer masterHttpServer(MASTER_HTTP_PORT);     // [MODUL 7] HTTP Ingestion
+static painlessMesh mesh;                              // [MODUL 10] ESP-MESH Root
+static WebServer masterHttpServer(MASTER_HTTP_PORT);   // [MODUL 7 & 9] HTTP REST for CAM & Node-RED
 static DHT dhtLandA(PIN_DHT, DHT11);
 static Preferences prefs;
 static CityState cityState;
 
-static volatile bool blynkReady = false;
-static uint32_t lastSunSyncPhase = 255;
-
 // ============================================================================
-// NVS Flash Persistence (Preserves City State across resets)
+// NVS Flash Persistence
 // ============================================================================
 static void saveStateToNvs(const CityState& s) {
-    prefs.begin("blockcity", false);
+    prefs.begin("blockcity2", false);
     prefs.putInt("money", s.money);
-    prefs.putBool("unlockedB", s.isBlockBUnlocked);
-    prefs.putUChar("sunPhase", s.sunPhase);
-    prefs.putUInt("ticks", s.tickCount);
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        char k1[12], k2[12];
-        snprintf(k1, sizeof(k1), "sp%d", i);
-        snprintf(k2, sizeof(k2), "ss%d", i);
-        prefs.putUChar(k1, static_cast<uint8_t>(s.slots[i].permittedType));
-        prefs.putUChar(k2, static_cast<uint8_t>(s.slots[i].status));
-    }
+    prefs.putShort("pop", s.population);
+    prefs.putFloat("hap", s.happiness);
+    prefs.putFloat("pol", s.cityPollution);
+    prefs.putUShort("mon", s.gameMonth);
+    prefs.putUChar("day", s.gameDay);
+    prefs.putUChar("hr", s.gameHour);
+    prefs.putUInt("totHr", s.totalHours);
+    prefs.putBool("unlkB", s.isBlockBUnlocked);
+    prefs.putUShort("nextId", s.nextBuildingId);
+    prefs.putBytes("permits", s.pendingPermits, sizeof(s.pendingPermits));
+    prefs.putBytes("bldgs", s.buildings, sizeof(s.buildings));
     prefs.end();
 }
 
 static void loadStateFromNvs(CityState& s) {
-    prefs.begin("blockcity", true);
+    prefs.begin("blockcity2", true);
     if (prefs.isKey("money")) {
-        s.money = prefs.getInt("money", STARTING_MONEY);
-        s.isBlockBUnlocked = prefs.getBool("unlockedB", false);
-        s.sunPhase = prefs.getUChar("sunPhase", 35);
-        s.tickCount = prefs.getUInt("ticks", 0);
-        for (int i = 0; i < NUM_SLOTS; ++i) {
-            char k1[12], k2[12];
-            snprintf(k1, sizeof(k1), "sp%d", i);
-            snprintf(k2, sizeof(k2), "ss%d", i);
-            s.slots[i].permittedType = static_cast<BuildingType>(prefs.getUChar(k1, BLDG_EMPTY));
-            s.slots[i].status = static_cast<SlotStatus>(prefs.getUChar(k2, SLOT_EMPTY));
-        }
+        s.money = prefs.getInt("money", STARTER_MONEY);
+        s.population = prefs.getShort("pop", STARTER_POP);
+        s.happiness = prefs.getFloat("hap", STARTER_HAPPINESS);
+        s.cityPollution = prefs.getFloat("pol", 10.0f);
+        s.gameMonth = prefs.getUShort("mon", 1);
+        s.gameDay = prefs.getUChar("day", 1);
+        s.gameHour = prefs.getUChar("hr", 8);
+        s.totalHours = prefs.getUInt("totHr", 0);
+        s.isBlockBUnlocked = prefs.getBool("unlkB", false);
+        s.nextBuildingId = prefs.getUShort("nextId", 1);
+        prefs.getBytes("permits", s.pendingPermits, sizeof(s.pendingPermits));
+        prefs.getBytes("bldgs", s.buildings, sizeof(s.buildings));
+        recomputeCapacityAndStats(s);
     }
     prefs.end();
 }
@@ -112,38 +110,41 @@ static void enqueueSupabaseTelemetry(const CityState& s) {
     if (!supabaseQueue) return;
     if (strstr(SUPABASE_URL, "YOUR-PROJECT") != nullptr) return;
 
-    int h = 0, f = 0, p = 0, sol = 0;
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        if (s.slots[i].status == SLOT_ACTIVE) {
-            if (s.slots[i].permittedType == BLDG_HOUSE) h++;
-            else if (s.slots[i].permittedType == BLDG_FACTORY) f++;
-            else if (s.slots[i].permittedType == BLDG_PARK) p++;
-            else if (s.slots[i].permittedType == BLDG_SOLAR) sol++;
+    int counts[NUM_BUILDING_TYPES] = {0};
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        if (s.buildings[i].status == BSTATUS_ACTIVE) {
+            counts[static_cast<uint8_t>(s.buildings[i].type)]++;
         }
     }
 
     JsonDocument doc;
-    doc["tick_count"] = s.tickCount;
+    doc["game_month"] = s.gameMonth;
+    doc["game_day"] = s.gameDay;
+    doc["game_hour"] = s.gameHour;
     doc["money"] = s.money;
-    doc["last_tick_net"] = s.lastTickIncome;
-    doc["city_aqi"] = s.cityAqi;
-    doc["sun_phase"] = s.sunPhase;
-    doc["is_night"] = s.isNight;
+    doc["population"] = s.population;
+    doc["max_population"] = s.maxPopulation;
+    doc["energy_produced"] = s.energyProduced;
+    doc["energy_consumed"] = s.energyConsumed;
+    doc["happiness"] = s.happiness;
+    doc["city_pollution"] = s.cityPollution;
+    doc["active_event"] = randomEventToName(s.activeEvent);
     doc["block_b_unlocked"] = s.isBlockBUnlocked;
     doc["block_b_online"] = s.isBlockBOnline;
     doc["mayor_on_site"] = s.mayorOnSite;
-    doc["land_a_temp"] = s.effectiveTempA;
+    doc["land_a_temp"] = s.landA.tempC;
     doc["land_a_hum"] = s.landA.humPct;
     doc["land_a_mq_raw"] = s.landA.mqRaw;
-    doc["land_a_ldr_pct"] = s.landA.ldrPct;
-    doc["land_b_temp"] = s.effectiveTempB;
+    doc["land_b_temp"] = s.landB.tempC;
     doc["land_b_hum"] = s.landB.humPct;
     doc["land_b_mq_raw"] = s.landB.mqRaw;
-    doc["land_b_ldr_pct"] = s.landB.ldrPct;
-    doc["active_houses"] = h;
-    doc["active_factories"] = f;
-    doc["active_parks"] = p;
-    doc["active_solars"] = sol;
+    doc["cnt_rumah"] = counts[BLDG_RUMAH];
+    doc["cnt_pltn"] = counts[BLDG_PLTN];
+    doc["cnt_sungai"] = counts[BLDG_SUNGAI];
+    doc["cnt_hutan"] = counts[BLDG_HUTAN];
+    doc["cnt_pabrik"] = counts[BLDG_PABRIK];
+    doc["cnt_gedung"] = counts[BLDG_GEDUNG];
+    doc["cnt_patung"] = counts[BLDG_PATUNG_MERDEKA];
 
     SupabaseJob job{};
     job.isEvent = false;
@@ -151,13 +152,15 @@ static void enqueueSupabaseTelemetry(const CityState& s) {
     xQueueSend(supabaseQueue, &job, 0);
 }
 
-static void enqueueSupabaseEvent(const char* slotName, const char* bldg, const char* evtType,
+static void enqueueSupabaseEvent(int gx, int gy, const char* bldg, const char* evtType,
                                  int32_t moneyAfter, const char* details) {
     if (!supabaseQueue) return;
     if (strstr(SUPABASE_URL, "YOUR-PROJECT") != nullptr) return;
 
     JsonDocument doc;
-    doc["slot_name"] = slotName;
+    doc["grid_x"] = gx;
+    doc["grid_y"] = gy;
+    doc["land"] = (gy > LAND_A_MAX_ROW) ? "B" : "A";
     doc["building_type"] = bldg;
     doc["event_type"] = evtType;
     doc["money_after"] = moneyAfter;
@@ -169,161 +172,87 @@ static void enqueueSupabaseEvent(const char* slotName, const char* bldg, const c
     xQueueSend(supabaseQueue, &job, 0);
 }
 
-static void pushBlynkTelemetry(const CityState& s) {
-    if (!blynkReady || !Blynk.connected()) return;
+static String buildStateJson() {
+    CityState snap{};
+    if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
+        snap = cityState;
+        xSemaphoreGive(cityMutex);
+    }
 
     JsonDocument doc;
-    doc["money"] = s.money;
-    doc["net"] = s.lastTickIncome;
-    doc["aqi"] = s.cityAqi;
-    doc["night"] = s.isNight;
-    doc["b_unlocked"] = s.isBlockBUnlocked;
-    doc["b_online"] = s.isBlockBOnline;
-    doc["mayor"] = s.mayorOnSite;
+    doc["money"] = snap.money;
+    doc["lastHourlyMoney"] = snap.lastHourlyMoney;
+    doc["population"] = snap.population;
+    doc["maxPopulation"] = snap.maxPopulation;
+    doc["energyProduced"] = snap.energyProduced;
+    doc["energyConsumed"] = snap.energyConsumed;
+    doc["happiness"] = snap.happiness;
+    doc["cityPollution"] = snap.cityPollution;
+    doc["gameMonth"] = snap.gameMonth;
+    doc["gameDay"] = snap.gameDay;
+    doc["gameHour"] = snap.gameHour;
+    doc["totalHours"] = snap.totalHours;
+    doc["speedMultiplier"] = snap.speedMultiplier;
+    doc["blockBUnlocked"] = snap.isBlockBUnlocked;
+    doc["blockBOnline"] = snap.isBlockBOnline;
+    doc["mayorOnSite"] = snap.mayorOnSite;
+    doc["blackoutActive"] = snap.blackoutActive;
+    doc["anarchyActive"] = snap.anarchyActive;
+    doc["extremeClimate"] = snap.extremeClimate;
+    doc["activeEvent"] = randomEventToName(snap.activeEvent);
+    doc["eventsThisMonth"] = snap.eventsThisMonth;
+    doc["alert"] = snap.lastAlert;
 
-    JsonObject slotsObj = doc["slots"].to<JsonObject>();
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        char val[24];
-        snprintf(val, sizeof(val), "%s:%s",
-                 buildingTypeToName(s.slots[i].permittedType),
-                 slotStatusToName(s.slots[i].status));
-        slotsObj[indexToSlotName(i)] = val;
+    JsonObject la = doc["landA"].to<JsonObject>();
+    la["temp"] = snap.landA.tempC;
+    la["hum"] = snap.landA.humPct;
+    la["mqRaw"] = snap.landA.mqRaw;
+    la["mqPol"] = snap.landA.mqPollution;
+    la["valid"] = snap.landA.valid;
+
+    JsonObject lb = doc["landB"].to<JsonObject>();
+    lb["temp"] = snap.landB.tempC;
+    lb["hum"] = snap.landB.humPct;
+    lb["mqRaw"] = snap.landB.mqRaw;
+    lb["mqPol"] = snap.landB.mqPollution;
+    lb["valid"] = snap.landB.valid;
+
+    JsonObject perm = doc["pendingPermits"].to<JsonObject>();
+    for (int t = 1; t < NUM_BUILDING_TYPES; ++t) {
+        perm[buildingTypeToName(static_cast<BuildingType>(t))] = snap.pendingPermits[t];
     }
 
-    String jsonOut;
-    serializeJson(doc, jsonOut);
+    JsonArray arr = doc["buildings"].to<JsonArray>();
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        if (snap.buildings[i].status == BSTATUS_EMPTY) continue;
+        const BuildingSpec& spec = getBuildingSpec(snap.buildings[i].type);
+        JsonObject o = arr.add<JsonObject>();
+        o["id"] = snap.buildings[i].id;
+        o["type"] = spec.id;
+        o["name"] = spec.displayName;
+        o["w"] = spec.w;
+        o["h"] = spec.h;
+        o["gx"] = snap.buildings[i].gx;
+        o["gy"] = snap.buildings[i].gy;
+        o["land"] = (snap.buildings[i].gy > LAND_A_MAX_ROW) ? "B" : "A";
+        o["status"] = buildingStatusToName(snap.buildings[i].status);
+    }
 
-    Blynk.virtualWrite(VPIN_JSON_STATE, jsonOut);
-    Blynk.virtualWrite(VPIN_MONEY, s.money);
-    Blynk.virtualWrite(VPIN_CITY_AQI, s.cityAqi);
-    Blynk.virtualWrite(VPIN_LAND_A_TEMP, s.effectiveTempA);
-    Blynk.virtualWrite(VPIN_LAND_A_HUM, s.landA.humPct);
-    Blynk.virtualWrite(VPIN_LAND_B_TEMP, s.effectiveTempB);
-    Blynk.virtualWrite(VPIN_LAND_B_HUM, s.landB.humPct);
-    Blynk.virtualWrite(VPIN_LAND_A_LDR, s.landA.ldrPct);
-    Blynk.virtualWrite(VPIN_LAND_B_LDR, s.landB.ldrPct);
-    Blynk.virtualWrite(VPIN_ALERTS, s.lastAlert);
+    String out;
+    serializeJson(doc, out);
+    return out;
 }
 
 // ============================================================================
-// Command Parser (Shared by Blynk V0 and HTTP /api/simulate)
+// [MODUL 5] FreeRTOS Software Timer Callback
 // ============================================================================
-static void executeCityCommand(const String& rawCmd) {
-    String cmd = rawCmd;
-    cmd.trim();
-    cmd.toUpperCase();
-    if (cmd.isEmpty()) return;
-
-    bool triggerUnlockMesh = false;
-    bool triggerResetMesh = false;
-    CityState snapshot{};
-
-    if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-        if (cmd == "BUY:LAND_B" || cmd == "UNLOCK_B") {
-            if (purchaseLandB(cityState)) {
-                triggerUnlockMesh = true;
-                enqueueSupabaseEvent("B1-B4", "LAND_B", "LAND_B_UNLOCKED",
-                                     cityState.money, cityState.lastAlert);
-            }
-        } else if (cmd == "RESET" || cmd == "RESET_CITY") {
-            initCityState(cityState);
-            triggerResetMesh = true;
-            setCityAlert(cityState, "City reset to initial state ($500).");
-        } else if (cmd.startsWith("BUY:")) {
-            // Formats: BUY:HOUSE or BUY:HOUSE:A1
-            int firstColon = cmd.indexOf(':');
-            int secondColon = cmd.indexOf(':', firstColon + 1);
-            String bldgStr = (secondColon > 0) ? cmd.substring(firstColon + 1, secondColon)
-                                               : cmd.substring(firstColon + 1);
-            int slotIdx = -1;
-            if (secondColon > 0) {
-                slotIdx = slotNameToIndex(cmd.substring(secondColon + 1).c_str());
-            }
-            BuildingType bt = buildingNameToType(bldgStr.c_str());
-            int assigned = requestBuildingPermit(cityState, bt, slotIdx);
-            if (assigned >= 0) {
-                enqueueSupabaseEvent(indexToSlotName(assigned), buildingTypeToName(bt),
-                                     "PERMIT_BOUGHT", cityState.money, cityState.lastAlert);
-            }
-        } else if (cmd.startsWith("SELL:")) {
-            int slotIdx = slotNameToIndex(cmd.substring(5).c_str());
-            if (sellBuildingSlot(cityState, slotIdx)) {
-                enqueueSupabaseEvent(indexToSlotName(slotIdx), "EMPTY",
-                                     "SOLD", cityState.money, cityState.lastAlert);
-            }
-        }
-        saveStateToNvs(cityState);
-        snapshot = cityState;
-        xSemaphoreGive(cityMutex);
-    }
-
-    if (triggerUnlockMesh) {
-        JsonDocument m;
-        m["cmd"] = CMD_UNLOCK_BLOCK_B;
-        char buf[128];
-        serializeJson(m, buf, sizeof(buf));
-        enqueueMeshBroadcast(buf);
-        if (blynkReady && Blynk.connected()) {
-            Blynk.logEvent("land_b_unlocked", "Land B unlocked! ESP32-2 Mesh active.");
-        }
-    }
-    if (triggerResetMesh) {
-        JsonDocument m;
-        m["cmd"] = CMD_LOCK_BLOCK_B;
-        char buf[128];
-        serializeJson(m, buf, sizeof(buf));
-        enqueueMeshBroadcast(buf);
-    }
-    pushBlynkTelemetry(snapshot);
-}
-
-// ============================================================================
-// [MODUL 9] Blynk Virtual Pin Handlers
-// ============================================================================
-BLYNK_WRITE(VPIN_COMMAND) {
-    executeCityCommand(param.asStr());
-}
-
-BLYNK_WRITE(VPIN_SUN_SLIDER) {
-    int val = param.asInt();
-    if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
-        if (val < 0) {
-            cityState.manualSunOverride = false;
-            setCityAlert(cityState, "Sun simulator returned to Auto Day/Night cycle.");
-        } else {
-            cityState.manualSunOverride = true;
-            cityState.sunPhase = static_cast<uint8_t>(constrain(val, 0, 100));
-        }
-        xSemaphoreGive(cityMutex);
-    }
-}
-
-BLYNK_WRITE(VPIN_BUY_LAND_B) {
-    if (param.asInt() == 1) {
-        executeCityCommand("BUY:LAND_B");
-    }
-}
-
-// ============================================================================
-// [MODUL 5] FreeRTOS Software Timer Callbacks (Non-Blocking)
-// ============================================================================
-static void onEconomyTimer(TimerHandle_t xTimer) {
+static void onHourTimer(TimerHandle_t xTimer) {
     (void)xTimer;
-    xSemaphoreGive(economyTickSemaphore);
-}
-
-static void onSunCycleTimer(TimerHandle_t xTimer) {
-    (void)xTimer;
-    if (xSemaphoreTake(cityMutex, 0) == pdTRUE) {
-        if (!cityState.manualSunOverride) {
-            cityState.sunPhase = (cityState.sunPhase + 1) % 101;
-        }
-        xSemaphoreGive(cityMutex);
-    }
+    xSemaphoreGive(hourTickSemaphore);
 }
 
 // ============================================================================
-// [MODUL 1 & 2] Core 0 Tasks (Wi-Fi, Mesh, Blynk, HTTP Server, Supabase)
+// [MODUL 1 & 2] Core 0 Tasks (Mesh Root, HTTP API for CAM & Node-RED, Supabase)
 // ============================================================================
 static void taskNetworkMesh(void* pv) {
     (void)pv;
@@ -346,103 +275,164 @@ static void taskNetworkMesh(void* pv) {
 
     for (;;) {
         mesh.update();
-
-        // Outbound Mesh TX Queue
         MeshMessage out{};
         while (xQueueReceive(meshTxQueue, &out, 0) == pdTRUE) {
             String s(out.payload);
             mesh.sendBroadcast(s);
         }
-
-        // Non-blocking Blynk initialization once Wi-Fi STA connects
-        if (WiFi.status() == WL_CONNECTED) {
-            if (!blynkReady && strstr(BLYNK_AUTH_TOKEN, "YOUR_") == nullptr) {
-                Blynk.config(BLYNK_AUTH_TOKEN);
-                blynkReady = true;
-                Serial.printf("[NET] Wi-Fi connected (%s), Blynk configured.\n",
-                              WiFi.localIP().toString().c_str());
-            }
-            if (blynkReady) {
-                Blynk.run();
-            }
-        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
+static void sendCorsHeaders() {
+    masterHttpServer.sendHeader("Access-Control-Allow-Origin", "*");
+    masterHttpServer.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    masterHttpServer.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+static void handleOptions() {
+    sendCorsHeaders();
+    masterHttpServer.send(204);
+}
+
+static void handleApiState() {
+    sendCorsHeaders();
+    masterHttpServer.send(200, "application/json", buildStateJson());
+}
+
 static void handleApiVision() {
+    sendCorsHeaders();
     if (!masterHttpServer.hasArg("plain")) {
         masterHttpServer.send(400, "application/json", "{\"error\":\"Missing JSON body\"}");
         return;
     }
     JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, masterHttpServer.arg("plain"));
-    if (err) {
+    if (deserializeJson(doc, masterHttpServer.arg("plain")) != DeserializationError::Ok) {
         masterHttpServer.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
         return;
     }
 
-    int slotIdx = slotNameToIndex(doc["slot"] | "");
-    BuildingType bldg = buildingNameToType(doc["building"] | "");
-    float conf = doc["confidence"] | 1.0f;
-
-    if (slotIdx < 0) {
-        masterHttpServer.send(400, "application/json", "{\"error\":\"Invalid slot\"}");
-        return;
+    VisionFrameMsg frame{};
+    JsonArray objs = doc["objects"].as<JsonArray>();
+    if (!objs.isNull()) {
+        for (JsonObject o : objs) {
+            if (frame.count >= MAX_BUILDINGS) break;
+            BuildingType bt = buildingNameToType(o["type"] | "");
+            if (bt == BLDG_NONE) continue;
+            uint8_t gx = static_cast<uint8_t>(constrain(o["gx"] | 0, 0, GRID_COLS - 1));
+            uint8_t gy = static_cast<uint8_t>(constrain(o["gy"] | 0, 0, GRID_ROWS - 1));
+            float conf = o["conf"] | 1.0f;
+            frame.objs[frame.count++] = {bt, gx, gy, conf};
+        }
     }
 
-    VisionEvent ev{static_cast<uint8_t>(slotIdx), static_cast<uint8_t>(bldg), conf};
-    xQueueSend(visionEventQueue, &ev, pdMS_TO_TICKS(50));
+    xQueueSend(visionQueue, &frame, pdMS_TO_TICKS(50));
     masterHttpServer.send(200, "application/json", "{\"ok\":true}");
 }
 
-static void handleApiState() {
-    CityState snap{};
-    if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
-        snap = cityState;
+static void handleApiCommand() {
+    sendCorsHeaders();
+    if (!masterHttpServer.hasArg("plain")) {
+        masterHttpServer.send(400, "application/json", "{\"error\":\"Missing JSON body\"}");
+        return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, masterHttpServer.arg("plain")) != DeserializationError::Ok) {
+        masterHttpServer.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+        return;
+    }
+
+    const char* cmd = doc["cmd"] | "";
+    bool triggerUnlockMesh = false;
+    bool triggerResetMesh = false;
+    uint32_t newPeriodMs = 0;
+
+    if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        if (strCaseEq(cmd, "BUY")) {
+            BuildingType bt = buildingNameToType(doc["type"] | "");
+            if (purchaseBuildingPermit(cityState, bt)) {
+                enqueueSupabaseEvent(0, 0, buildingTypeToName(bt), "PERMIT_BOUGHT",
+                                     cityState.money, cityState.lastAlert);
+            }
+        } else if (strCaseEq(cmd, "SELL")) {
+            uint16_t id = doc["id"] | 0;
+            if (sellBuildingById(cityState, id)) {
+                enqueueSupabaseEvent(0, 0, "sold", "SOLD", cityState.money, cityState.lastAlert);
+            }
+        } else if (strCaseEq(cmd, "UNLOCK_B")) {
+            if (purchaseLandB(cityState)) {
+                triggerUnlockMesh = true;
+                enqueueSupabaseEvent(0, 12, "land_b", "LAND_B_UNLOCKED",
+                                     cityState.money, cityState.lastAlert);
+            }
+        } else if (strCaseEq(cmd, "SPEED")) {
+            int spd = doc["value"] | 1;
+            if (spd != 1 && spd != 6 && spd != 12) spd = 1;
+            cityState.speedMultiplier = static_cast<uint8_t>(spd);
+            newPeriodMs = BASE_GAME_HOUR_MS / static_cast<uint32_t>(spd);
+            char buf[96];
+            snprintf(buf, sizeof(buf), "Kecepatan simulasi diatur ke %dx (%lus/jam).",
+                     spd, static_cast<unsigned long>(newPeriodMs / 1000));
+            setCityAlert(cityState, buf);
+        } else if (strCaseEq(cmd, "EVENT")) {
+            triggerRandomEvent(cityState, millis());
+        } else if (strCaseEq(cmd, "STEP_HOUR")) {
+            runHourlyTick(cityState);
+        } else if (strCaseEq(cmd, "RESET")) {
+            initCityState(cityState);
+            triggerResetMesh = true;
+            newPeriodMs = BASE_GAME_HOUR_MS;
+        } else if (strCaseEq(cmd, "SIM_PLACE")) {
+            // Helper for testing placement directly from 3D Web UI without physical CAM
+            VisionFrameMsg vf{};
+            for (int i = 0; i < MAX_BUILDINGS && vf.count < MAX_BUILDINGS; ++i) {
+                if (cityState.buildings[i].status != BSTATUS_EMPTY) {
+                    vf.objs[vf.count++] = {cityState.buildings[i].type,
+                                           cityState.buildings[i].gx,
+                                           cityState.buildings[i].gy, 1.0f};
+                }
+            }
+            BuildingType bt = buildingNameToType(doc["type"] | "");
+            if (bt != BLDG_NONE && vf.count < MAX_BUILDINGS) {
+                uint8_t gx = static_cast<uint8_t>(constrain(doc["gx"] | 4, 0, GRID_COLS - 1));
+                uint8_t gy = static_cast<uint8_t>(constrain(doc["gy"] | 4, 0, GRID_ROWS - 1));
+                vf.objs[vf.count++] = {bt, gx, gy, 1.0f};
+            }
+            reconcileVisionFrame(cityState, vf.objs, vf.count);
+        }
+        saveStateToNvs(cityState);
         xSemaphoreGive(cityMutex);
     }
 
-    JsonDocument doc;
-    doc["money"] = snap.money;
-    doc["tick"] = snap.tickCount;
-    doc["lastTickIncome"] = snap.lastTickIncome;
-    doc["cityAqi"] = snap.cityAqi;
-    doc["sunPhase"] = snap.sunPhase;
-    doc["isNight"] = snap.isNight;
-    doc["blockBUnlocked"] = snap.isBlockBUnlocked;
-    doc["blockBOnline"] = snap.isBlockBOnline;
-    doc["mayorOnSite"] = snap.mayorOnSite;
-    doc["alert"] = snap.lastAlert;
-
-    JsonArray arr = doc["slots"].to<JsonArray>();
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        JsonObject o = arr.add<JsonObject>();
-        o["slot"] = indexToSlotName(i);
-        o["permitted"] = buildingTypeToName(snap.slots[i].permittedType);
-        o["detected"] = buildingTypeToName(snap.slots[i].detectedType);
-        o["status"] = slotStatusToName(snap.slots[i].status);
+    if (newPeriodMs > 0 && hourTimer) {
+        xTimerChangePeriod(hourTimer, pdMS_TO_TICKS(newPeriodMs), 0);
+    }
+    if (triggerUnlockMesh) {
+        JsonDocument m;
+        m["cmd"] = CMD_UNLOCK_BLOCK_B;
+        char buf[96];
+        serializeJson(m, buf, sizeof(buf));
+        enqueueMeshBroadcast(buf);
+    }
+    if (triggerResetMesh) {
+        JsonDocument m;
+        m["cmd"] = CMD_LOCK_BLOCK_B;
+        char buf[96];
+        serializeJson(m, buf, sizeof(buf));
+        enqueueMeshBroadcast(buf);
     }
 
-    String out;
-    serializeJson(doc, out);
-    masterHttpServer.send(200, "application/json", out);
+    masterHttpServer.send(200, "application/json", buildStateJson());
 }
 
-static void handleApiSimulate() {
-    if (masterHttpServer.hasArg("cmd")) {
-        executeCityCommand(masterHttpServer.arg("cmd"));
-        masterHttpServer.send(200, "application/json", "{\"ok\":true}");
-        return;
-    }
-    masterHttpServer.send(400, "application/json", "{\"error\":\"Use ?cmd=BUY:HOUSE:A1\"}");
-}
-
-static void taskVisionHttp(void* pv) {
+static void taskHttpApi(void* pv) {
     (void)pv;
-    masterHttpServer.on("/api/vision", HTTP_POST, handleApiVision);
     masterHttpServer.on("/api/state", HTTP_GET, handleApiState);
-    masterHttpServer.on("/api/simulate", HTTP_POST, handleApiSimulate);
+    masterHttpServer.on("/api/vision", HTTP_POST, handleApiVision);
+    masterHttpServer.on("/api/command", HTTP_POST, handleApiCommand);
+    masterHttpServer.on("/api/state", HTTP_OPTIONS, handleOptions);
+    masterHttpServer.on("/api/vision", HTTP_OPTIONS, handleOptions);
+    masterHttpServer.on("/api/command", HTTP_OPTIONS, handleOptions);
     masterHttpServer.begin();
     Serial.printf("[HTTP] Master API listening on port %d\n", MASTER_HTTP_PORT);
 
@@ -467,8 +457,6 @@ static void taskSupabaseCloud(void* pv) {
                     http.setTimeout(3500);
                     http.addHeader("Content-Type", "application/json");
                     http.addHeader("apikey", SUPABASE_ANON_KEY);
-                    // Only send Authorization: Bearer for legacy JWT keys (eyJ...).
-                    // New Supabase keys (sb_publishable_... / sb_secret_...) must use apikey header only.
                     if (strncmp(SUPABASE_ANON_KEY, "eyJ", 3) == 0) {
                         http.addHeader("Authorization", String("Bearer ") + SUPABASE_ANON_KEY);
                     }
@@ -484,36 +472,21 @@ static void taskSupabaseCloud(void* pv) {
 }
 
 // ============================================================================
-// [MODUL 1 & 2] Core 1 Tasks (City Engine, Land A Sensors, Sun PWM, BLE Mayor)
+// [MODUL 1 & 2] Core 1 Tasks (CityEngine, DHT11 + MQ-02 SensorA, BLE Mayor)
 // ============================================================================
 static void taskCityEngine(void* pv) {
     (void)pv;
-    VisionEvent vEv{};
+    VisionFrameMsg vFrame{};
     MeshMessage mRx{};
 
     for (;;) {
-        bool stateChanged = false;
-        bool illegalFlagged = false;
         bool unlockSyncNeeded = false;
 
-        // 1. Process incoming ESP32-CAM vision detections [MODUL 3]
-        while (xQueueReceive(visionEventQueue, &vEv, 0) == pdTRUE) {
+        // 1. Reconcile incoming ESP32-CAM 22x23 object frames [MODUL 3]
+        while (xQueueReceive(visionQueue, &vFrame, 0) == pdTRUE) {
             if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-                bool changed = processVisionDetection(
-                    cityState, vEv.slotIdx, static_cast<BuildingType>(vEv.buildingType));
-                if (changed) {
-                    stateChanged = true;
-                    SlotStatus st = cityState.slots[vEv.slotIdx].status;
-                    if (st == SLOT_ILLEGAL) {
-                        illegalFlagged = true;
-                        enqueueSupabaseEvent(indexToSlotName(vEv.slotIdx),
-                                             buildingTypeToName(static_cast<BuildingType>(vEv.buildingType)),
-                                             "ILLEGAL_BUILD", cityState.money, cityState.lastAlert);
-                    } else if (st == SLOT_ACTIVE) {
-                        enqueueSupabaseEvent(indexToSlotName(vEv.slotIdx),
-                                             buildingTypeToName(cityState.slots[vEv.slotIdx].permittedType),
-                                             "VERIFIED_ACTIVE", cityState.money, cityState.lastAlert);
-                    }
+                int chg = reconcileVisionFrame(cityState, vFrame.objs, vFrame.count);
+                if (chg > 0) {
                     saveStateToNvs(cityState);
                 }
                 xSemaphoreGive(cityMutex);
@@ -539,8 +512,7 @@ static void taskCityEngine(void* pv) {
                         cityState.landB.tempC  = doc["temp"] | cityState.landB.tempC;
                         cityState.landB.humPct = doc["hum"] | cityState.landB.humPct;
                         cityState.landB.mqRaw  = doc["mqRaw"] | cityState.landB.mqRaw;
-                        cityState.landB.mqAqi  = doc["mqAqi"] | cityState.landB.mqAqi;
-                        cityState.landB.ldrPct = doc["ldrPct"] | cityState.landB.ldrPct;
+                        cityState.landB.mqPollution = doc["mqPol"] | cityState.landB.mqPollution;
                         cityState.landB.valid  = true;
                         xSemaphoreGive(cityMutex);
                     }
@@ -556,42 +528,25 @@ static void taskCityEngine(void* pv) {
             enqueueMeshBroadcast(buf);
         }
 
-        // 3. Process 10-second Economy & Environment Tick [MODUL 5]
-        if (xSemaphoreTake(economyTickSemaphore, 0) == pdTRUE) {
+        // 3. Process Hourly Simulation Tick [MODUL 5]
+        if (xSemaphoreTake(hourTickSemaphore, 0) == pdTRUE) {
             CityState snap{};
-            bool smogNow = false;
-
             if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-                runEconomyTick(cityState);
-                smogNow = (cityState.cityAqi > SMOG_AQI_THRESHOLD);
+                runHourlyTick(cityState);
                 saveStateToNvs(cityState);
                 snap = cityState;
                 xSemaphoreGive(cityMutex);
             }
 
-            digitalWrite(PIN_FAN_ALERT, smogNow ? HIGH : LOW);
             digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));
-            pushBlynkTelemetry(snap);
             enqueueSupabaseTelemetry(snap);
 
-            if (smogNow && blynkReady && Blynk.connected()) {
-                Blynk.logEvent("smog_alert", "City AQI exceeded 150! Add Green Parks.");
-            }
-            Serial.printf("[TICK #%lu] Money=$%ld Net=%+ld AQI=%.1f Night=%d B_Unlocked=%d\n",
-                          static_cast<unsigned long>(snap.tickCount),
-                          static_cast<long>(snap.money),
-                          static_cast<long>(snap.lastTickIncome),
-                          snap.cityAqi, snap.isNight ? 1 : 0, snap.isBlockBUnlocked ? 1 : 0);
-        } else if (stateChanged) {
-            CityState snap{};
-            if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
-                snap = cityState;
-                xSemaphoreGive(cityMutex);
-            }
-            pushBlynkTelemetry(snap);
-            if (illegalFlagged && blynkReady && Blynk.connected()) {
-                Blynk.logEvent("illegal_build", snap.lastAlert);
-            }
+            Serial.printf("[M%u D%u %02u:00] Rp%ld (%+ld) Pop=%d/%d Hap=%.0f Pol=%.1f E=%d/%d\n",
+                          snap.gameMonth, snap.gameDay, snap.gameHour,
+                          static_cast<long>(snap.money), static_cast<long>(snap.lastHourlyMoney),
+                          snap.population, snap.maxPopulation,
+                          snap.happiness, snap.cityPollution,
+                          snap.energyProduced, snap.energyConsumed);
         }
 
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -614,17 +569,13 @@ static void taskSensorLandA(void* pv) {
         float t = dhtLandA.readTemperature();
         float h = dhtLandA.readHumidity();
         uint16_t mqRaw = readAdcAveraged(PIN_MQ_AO);
-        uint16_t ldrRaw = readAdcAveraged(PIN_LDR_AO);
-
-        float mqAqi = (mqRaw / 4095.0f) * 250.0f;
-        float ldrPct = (ldrRaw / 4095.0f) * 100.0f;
+        float mqPol = (mqRaw / 4095.0f) * 120.0f; // MQ-02 0..120 baseline pollution
 
         if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(150)) == pdTRUE) {
             if (!isnan(t)) cityState.landA.tempC = t;
             if (!isnan(h)) cityState.landA.humPct = h;
             cityState.landA.mqRaw = mqRaw;
-            cityState.landA.mqAqi = mqAqi;
-            cityState.landA.ldrPct = ldrPct;
+            cityState.landA.mqPollution = mqPol;
             cityState.landA.valid = true;
             xSemaphoreGive(cityMutex);
         }
@@ -632,43 +583,8 @@ static void taskSensorLandA(void* pv) {
     }
 }
 
-static void taskSunActuator(void* pv) {
-    (void)pv;
-    for (;;) {
-        uint8_t phase = 35;
-        float aqi = 25.0f;
-        if (xSemaphoreTake(cityMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-            phase = cityState.sunPhase;
-            aqi = cityState.cityAqi;
-            xSemaphoreGive(cityMutex);
-        }
-
-        uint8_t whiteDuty = 0, yellowDuty = 0;
-        bool isNight = false;
-        computeSunPwm(phase, whiteDuty, yellowDuty, isNight);
-
-        ledcWrite(PIN_LED_WHITE, whiteDuty);
-        ledcWrite(PIN_LED_YELLOW, yellowDuty);
-
-        if (phase != lastSunSyncPhase) {
-            lastSunSyncPhase = phase;
-            JsonDocument m;
-            m["cmd"] = CMD_SYNC_SUN;
-            m["phase"] = phase;
-            m["white"] = whiteDuty;
-            m["yellow"] = yellowDuty;
-            m["night"] = isNight;
-            m["aqi"] = aqi;
-            char buf[160];
-            serializeJson(m, buf, sizeof(buf));
-            enqueueMeshBroadcast(buf);
-        }
-        vTaskDelay(pdMS_TO_TICKS(250));
-    }
-}
-
 #if ENABLE_BLE_MAYOR_BOOST
-// [MODUL 6] Lightweight BLE Proximity Scanner ("Mayor On-Site +10% Tax Boost")
+// [MODUL 6] BLE Mayor Proximity Scanner (+10% Income Bonus)
 static void taskBleMayor(void* pv) {
     (void)pv;
     BLEDevice::init("BlockCity-Master");
@@ -700,46 +616,34 @@ static void taskBleMayor(void* pv) {
 }
 #endif
 
-// ============================================================================
-// Setup & Idle Loop
-// ============================================================================
 void setup() {
     Serial.begin(115200);
     delay(300);
-    Serial.println("\n=== BlockCity RTOS: ESP32-1 (Land A Master) ===");
+    Serial.println("\n=== BlockCity RTOS v2: ESP32-1 (Land A Master, Node-RED GW) ===");
 
     pinMode(PIN_STATUS_LED, OUTPUT);
-    pinMode(PIN_FAN_ALERT, OUTPUT);
     digitalWrite(PIN_STATUS_LED, HIGH);
-    digitalWrite(PIN_FAN_ALERT, LOW);
-
-    // Arduino Core 3.x LEDC PWM setup
-    ledcAttach(PIN_LED_WHITE, PWM_FREQ_HZ, PWM_RES_BITS);
-    ledcAttach(PIN_LED_YELLOW, PWM_FREQ_HZ, PWM_RES_BITS);
 
     initCityState(cityState);
     loadStateFromNvs(cityState);
 
     cityMutex = xSemaphoreCreateMutex();
-    economyTickSemaphore = xSemaphoreCreateBinary();
-    visionEventQueue = xQueueCreate(16, sizeof(VisionEvent));
+    hourTickSemaphore = xSemaphoreCreateBinary();
+    visionQueue = xQueueCreate(8, sizeof(VisionFrameMsg));
     meshRxQueue = xQueueCreate(16, sizeof(MeshMessage));
     meshTxQueue = xQueueCreate(16, sizeof(MeshMessage));
     supabaseQueue = xQueueCreate(12, sizeof(SupabaseJob));
 
-    economyTimer = xTimerCreate("EconTick", pdMS_TO_TICKS(ECONOMY_TICK_MS), pdTRUE, nullptr, onEconomyTimer);
-    sunCycleTimer = xTimerCreate("SunCycle", pdMS_TO_TICKS(SUN_STEP_MS), pdTRUE, nullptr, onSunCycleTimer);
-    xTimerStart(economyTimer, 0);
-    xTimerStart(sunCycleTimer, 0);
+    hourTimer = xTimerCreate("HourTick", pdMS_TO_TICKS(BASE_GAME_HOUR_MS), pdTRUE, nullptr, onHourTimer);
+    xTimerStart(hourTimer, 0);
 
     // [MODUL 1] Dual-Core SMP Task Pinning
     xTaskCreatePinnedToCore(taskNetworkMesh,   "NetMesh",   6144, nullptr, 3, nullptr, 0);
-    xTaskCreatePinnedToCore(taskVisionHttp,    "HttpIngest",4096, nullptr, 3, nullptr, 0);
+    xTaskCreatePinnedToCore(taskHttpApi,       "HttpApi",   6144, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(taskSupabaseCloud, "Supabase",  6144, nullptr, 1, nullptr, 0);
 
     xTaskCreatePinnedToCore(taskCityEngine,    "CityEngine",6144, nullptr, 2, nullptr, 1);
     xTaskCreatePinnedToCore(taskSensorLandA,   "SensorA",   3072, nullptr, 2, nullptr, 1);
-    xTaskCreatePinnedToCore(taskSunActuator,   "SunPWM",    3072, nullptr, 1, nullptr, 1);
 
 #if ENABLE_BLE_MAYOR_BOOST
     xTaskCreatePinnedToCore(taskBleMayor,      "BleMayor",  4096, nullptr, 1, nullptr, 1);

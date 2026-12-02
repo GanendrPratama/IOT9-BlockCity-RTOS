@@ -7,41 +7,84 @@
 #include <string.h>
 
 // ============================================================================
-// Pure Portable C++17 Simulation Engine (shared by ESP32-1 and Host Unit Tests)
+// BlockCity RTOS v2 — Pure Portable C++17 Simulation Engine
+// 7 Building Types, 22x23 Grid, DHT11 + MQ-02 Sensor Fusion, Events & Clock
 // ============================================================================
+
+struct BuildingSpec {
+    const char* id;
+    const char* displayName;
+    uint8_t w;
+    uint8_t h;
+    int32_t cost;
+    int16_t reqPop;
+    int16_t maxPopAdd;
+    int16_t dailyPopGrow;
+    int16_t moveInPop;
+    int32_t hourlyMoney;
+    int16_t hourlyEnergy;     // positive = produces, negative = consumes
+    float   hourlyPollution;  // positive = pollutes, negative = cleans
+    float   hourlyHappiness;
+};
+
+struct VisionDetection {
+    BuildingType type;
+    uint8_t gx;
+    uint8_t gy;
+    float conf;
+};
+
+struct PlacedBuilding {
+    uint16_t id;
+    BuildingType type;
+    uint8_t gx;
+    uint8_t gy;
+    BuildingStatus status;
+    uint8_t missingFrames;
+};
 
 struct LandTelemetry {
     float tempC;
     float humPct;
     uint16_t mqRaw;
-    float mqAqi;
-    float ldrPct;
+    float mqPollution;
     bool valid;
-};
-
-struct GridSlot {
-    BuildingType permittedType;
-    BuildingType detectedType;
-    SlotStatus status;
 };
 
 struct CityState {
     int32_t money;
+    int16_t population;
+    int16_t maxPopulation;
+    int16_t energyProduced;
+    int16_t energyConsumed;
+    float happiness;
+    float cityPollution;
+    int32_t lastHourlyMoney;
+
+    uint16_t gameMonth;
+    uint8_t gameDay;         // 1..30
+    uint8_t gameHour;        // 0..23
+    uint32_t totalHours;
+    uint8_t speedMultiplier; // 1 (60s/hr), 6 (10s/hr), 12 (5s/hr)
+
     bool isBlockBUnlocked;
     bool isBlockBOnline;
     bool mayorOnSite;
-    uint8_t sunPhase;        // 0..100: 0-20 Dawn, 21-55 Noon, 56-75 Dusk, 76-100 Night
-    bool manualSunOverride;
-    bool isNight;
-    float cityAqi;
-    float effectiveTempA;
-    float effectiveTempB;
-    int32_t lastTickIncome;
-    uint32_t tickCount;
-    GridSlot slots[NUM_SLOTS];
+    bool blackoutActive;
+    bool anarchyActive;
+    bool extremeClimate;
+
+    RandomEventType activeEvent;
+    uint8_t eventHoursRemaining;
+    uint8_t eventsThisMonth;
+
+    uint16_t nextBuildingId;
+    uint8_t pendingPermits[NUM_BUILDING_TYPES];
+    PlacedBuilding buildings[MAX_BUILDINGS];
+
     LandTelemetry landA;
     LandTelemetry landB;
-    char lastAlert[128];
+    char lastAlert[160];
 };
 
 inline int strCaseEq(const char* a, const char* b) {
@@ -61,358 +104,460 @@ inline void setCityAlert(CityState& s, const char* msg) {
     snprintf(s.lastAlert, sizeof(s.lastAlert), "%s", msg);
 }
 
-inline void initCityState(CityState& s) {
-    memset(&s, 0, sizeof(CityState));
-    s.money = STARTING_MONEY;
-    s.sunPhase = 35; // Start at bright Noon so Solar Farm works immediately
-    s.landA = {27.0f, 60.0f, 350, 25.0f, 80.0f, false};
-    s.landB = {27.0f, 60.0f, 350, 25.0f, 80.0f, false};
-    s.effectiveTempA = 27.0f;
-    s.effectiveTempB = 27.0f;
-    s.cityAqi = 25.0f;
-    setCityAlert(s, "BlockCity RTOS ready. Land A active, Land B locked.");
-}
-
-inline int slotNameToIndex(const char* name) {
-    if (!name || strlen(name) != 2) return -1;
-    char land = (name[0] >= 'a' && name[0] <= 'z') ? (name[0] - 32) : name[0];
-    int num = name[1] - '1';
-    if (num < 0 || num > 3) return -1;
-    if (land == 'A') return num;
-    if (land == 'B') return 4 + num;
-    return -1;
-}
-
-inline const char* indexToSlotName(int idx) {
-    static const char* NAMES[NUM_SLOTS] = {"A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4"};
-    if (idx < 0 || idx >= NUM_SLOTS) return "??";
-    return NAMES[idx];
+inline const BuildingSpec& getBuildingSpec(BuildingType t) {
+    static const BuildingSpec SPECS[NUM_BUILDING_TYPES] = {
+        {"none",           "Empty",          0, 0,    0,  0,  0, 0,  0,    0,   0,  0.0f,  0.0f},
+        {"rumah",          "Rumah",          2, 2,  200,  0, 10, 1,  5,    0,  -1,  0.0f,  0.0f},
+        {"pltn",           "PLTN",           2, 2,  300,  0,  0, 0,  0,    0,  10,  0.0f,  0.0f},
+        {"sungai",         "Sungai",         4, 2,  100,  0,  0, 0,  0,    0,   0, -2.0f,  3.0f},
+        {"hutan",          "Hutan",          2, 1,  100,  0,  0, 0,  0,    0,   0, -4.0f,  1.0f},
+        {"pabrik",         "Pabrik",         4, 2,  300, 10,  0, 0,  0,  100,  -5,  5.0f,  0.0f},
+        {"gedung",         "Gedung",         4, 2, 1000,  0, 50, 5, 15,   50, -10,  0.0f,  0.0f},
+        {"patung_merdeka", "Patung Merdeka", 8, 2, 5000, 50,  0, 0,  0,    0,   0,  0.0f, 20.0f}
+    };
+    uint8_t idx = static_cast<uint8_t>(t);
+    if (idx >= NUM_BUILDING_TYPES) idx = 0;
+    return SPECS[idx];
 }
 
 inline BuildingType buildingNameToType(const char* name) {
-    if (!name) return BLDG_EMPTY;
-    if (strCaseEq(name, "HOUSE") || strCaseEq(name, "RESIDENTIAL")) return BLDG_HOUSE;
-    if (strCaseEq(name, "FACTORY") || strCaseEq(name, "INDUSTRIAL")) return BLDG_FACTORY;
-    if (strCaseEq(name, "PARK") || strCaseEq(name, "GREEN_PARK")) return BLDG_PARK;
-    if (strCaseEq(name, "SOLAR") || strCaseEq(name, "SOLAR_FARM")) return BLDG_SOLAR;
-    return BLDG_EMPTY;
+    if (!name) return BLDG_NONE;
+    if (strCaseEq(name, "rumah") || strCaseEq(name, "house")) return BLDG_RUMAH;
+    if (strCaseEq(name, "pltn") || strCaseEq(name, "power")) return BLDG_PLTN;
+    if (strCaseEq(name, "sungai") || strCaseEq(name, "river")) return BLDG_SUNGAI;
+    if (strCaseEq(name, "hutan") || strCaseEq(name, "pohon") || strCaseEq(name, "forest")) return BLDG_HUTAN;
+    if (strCaseEq(name, "pabrik") || strCaseEq(name, "factory")) return BLDG_PABRIK;
+    if (strCaseEq(name, "gedung") || strCaseEq(name, "building")) return BLDG_GEDUNG;
+    if (strCaseEq(name, "patung_merdeka") || strCaseEq(name, "patung")) return BLDG_PATUNG_MERDEKA;
+    return BLDG_NONE;
 }
 
 inline const char* buildingTypeToName(BuildingType t) {
-    switch (t) {
-        case BLDG_HOUSE:   return "HOUSE";
-        case BLDG_FACTORY: return "FACTORY";
-        case BLDG_PARK:    return "PARK";
-        case BLDG_SOLAR:   return "SOLAR";
-        default:           return "EMPTY";
-    }
+    return getBuildingSpec(t).id;
 }
 
-inline const char* slotStatusToName(SlotStatus st) {
+inline const char* buildingStatusToName(BuildingStatus st) {
     switch (st) {
-        case SLOT_WAITING_PLACEMENT: return "WAIT_PLACE";
-        case SLOT_ACTIVE:            return "ACTIVE";
-        case SLOT_ILLEGAL:           return "ILLEGAL";
-        case SLOT_WAITING_REMOVAL:   return "WAIT_REMOVE";
-        default:                     return "EMPTY";
+        case BSTATUS_ACTIVE:      return "ACTIVE";
+        case BSTATUS_ILLEGAL:     return "ILLEGAL";
+        case BSTATUS_WAIT_REMOVE: return "WAIT_REMOVE";
+        default:                  return "EMPTY";
     }
 }
 
-inline int32_t getBuildingCost(BuildingType t) {
-    switch (t) {
-        case BLDG_HOUSE:   return COST_HOUSE;
-        case BLDG_FACTORY: return COST_FACTORY;
-        case BLDG_PARK:    return COST_PARK;
-        case BLDG_SOLAR:   return COST_SOLAR;
-        default:           return 0;
+inline const char* randomEventToName(RandomEventType ev) {
+    switch (ev) {
+        case EVT_FESTIVAL:      return "Festival Kota";
+        case EVT_BOOM:          return "Booming Ekonomi";
+        case EVT_HEATWAVE:      return "Gelombang Panas";
+        case EVT_SMOG:          return "Kabut Asap";
+        case EVT_BLACKOUT:      return "Pemadaman Parsial";
+        case EVT_IMMIGRATION:   return "Gelombang Imigrasi";
+        case EVT_GREEN_SUBSIDY: return "Subsidi Hijau";
+        default:                return "Normal";
     }
 }
 
-inline int32_t getBuildingIncome(BuildingType t) {
-    switch (t) {
-        case BLDG_HOUSE:   return INCOME_HOUSE;
-        case BLDG_FACTORY: return INCOME_FACTORY;
-        case BLDG_PARK:    return INCOME_PARK;
-        case BLDG_SOLAR:   return INCOME_SOLAR_MAX;
-        default:           return 0;
-    }
-}
-
-inline float getBuildingAqiDelta(BuildingType t) {
-    switch (t) {
-        case BLDG_HOUSE:   return AQI_DELTA_HOUSE;
-        case BLDG_FACTORY: return AQI_DELTA_FACTORY;
-        case BLDG_PARK:    return AQI_DELTA_PARK;
-        case BLDG_SOLAR:   return AQI_DELTA_SOLAR;
-        default:           return 0.0f;
-    }
-}
-
-inline int requestBuildingPermit(CityState& s, BuildingType type, int preferredSlot) {
-    if (type == BLDG_EMPTY) {
-        setCityAlert(s, "Invalid building type requested.");
-        return -1;
-    }
-    int32_t cost = getBuildingCost(type);
-    if (s.money < cost) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "Insufficient funds for %s ($%ld needed).",
-                 buildingTypeToName(type), static_cast<long>(cost));
-        setCityAlert(s, buf);
-        return -1;
-    }
-
-    int targetSlot = preferredSlot;
-    int maxAllowedSlots = s.isBlockBUnlocked ? NUM_SLOTS : LAND_A_SLOTS;
-
-    if (targetSlot < 0) {
-        for (int i = 0; i < maxAllowedSlots; ++i) {
-            if (s.slots[i].status == SLOT_EMPTY) {
-                targetSlot = i;
-                break;
-            }
+inline void recomputeCapacityAndStats(CityState& s) {
+    int16_t maxPop = STARTER_MAX_POP;
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        if (s.buildings[i].status == BSTATUS_ACTIVE) {
+            maxPop += getBuildingSpec(s.buildings[i].type).maxPopAdd;
         }
     }
-
-    if (targetSlot < 0 || targetSlot >= NUM_SLOTS) {
-        setCityAlert(s, "No empty grid slot available for permit.");
-        return -1;
-    }
-    if (targetSlot >= LAND_A_SLOTS && !s.isBlockBUnlocked) {
-        setCityAlert(s, "Land B is locked! Buy Land B ($1000) first.");
-        return -1;
-    }
-    if (s.slots[targetSlot].status != SLOT_EMPTY) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "Slot %s is occupied or pending (%s).",
-                 indexToSlotName(targetSlot), slotStatusToName(s.slots[targetSlot].status));
-        setCityAlert(s, buf);
-        return -1;
-    }
-
-    s.money -= cost;
-    s.slots[targetSlot].permittedType = type;
-    s.slots[targetSlot].status = SLOT_WAITING_PLACEMENT;
-
-    char buf[128];
-    snprintf(buf, sizeof(buf), "Permit approved! Place %s LEGO on %s.",
-             buildingTypeToName(type), indexToSlotName(targetSlot));
-    setCityAlert(s, buf);
-    return targetSlot;
+    s.maxPopulation = maxPop;
+    if (s.population > s.maxPopulation) s.population = s.maxPopulation;
+    if (s.population < 0) s.population = 0;
 }
 
-inline bool processVisionDetection(CityState& s, int slotIdx, BuildingType seen) {
-    if (slotIdx < 0 || slotIdx >= NUM_SLOTS) return false;
-    if (slotIdx >= LAND_A_SLOTS && !s.isBlockBUnlocked) {
-        // Mask out Land B detections until unlocked
+inline void initCityState(CityState& s) {
+    memset(&s, 0, sizeof(CityState));
+    s.money = STARTER_MONEY;
+    s.population = STARTER_POP;
+    s.maxPopulation = STARTER_MAX_POP;
+    s.happiness = STARTER_HAPPINESS;
+    s.cityPollution = 10.0f;
+    s.gameMonth = 1;
+    s.gameDay = 1;
+    s.gameHour = 8; // Start morning 08:00
+    s.speedMultiplier = 1;
+    s.nextBuildingId = 1;
+    s.landA = {27.5f, 60.0f, 350, 10.0f, false};
+    s.landB = {27.5f, 60.0f, 350, 10.0f, false};
+    setCityAlert(s, "BlockCity RTOS ready. Starter Rp1.000, Pop 10. Land B locked.");
+}
+
+inline int countActiveOrPendingType(const CityState& s, BuildingType t) {
+    int cnt = s.pendingPermits[static_cast<uint8_t>(t)];
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        if (s.buildings[i].status == BSTATUS_ACTIVE && s.buildings[i].type == t) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+inline bool purchaseBuildingPermit(CityState& s, BuildingType t) {
+    if (t == BLDG_NONE || static_cast<uint8_t>(t) >= NUM_BUILDING_TYPES) {
+        setCityAlert(s, "Tipe bangunan tidak valid.");
         return false;
     }
 
-    GridSlot& slot = s.slots[slotIdx];
-    slot.detectedType = seen;
+    const BuildingSpec& spec = getBuildingSpec(t);
+    if (s.money < spec.cost) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "Uang kurang untuk %s (butuh Rp%ld, ada Rp%ld).",
+                 spec.displayName, static_cast<long>(spec.cost), static_cast<long>(s.money));
+        setCityAlert(s, buf);
+        return false;
+    }
 
-    if (seen == BLDG_EMPTY) {
-        if (slot.status == SLOT_WAITING_REMOVAL || slot.status == SLOT_ILLEGAL) {
-            slot.permittedType = BLDG_EMPTY;
-            slot.status = SLOT_EMPTY;
-            char buf[128];
-            snprintf(buf, sizeof(buf), "Slot %s cleared.", indexToSlotName(slotIdx));
+    if (t == BLDG_PABRIK) {
+        int totalPabrik = countActiveOrPendingType(s, BLDG_PABRIK) + 1;
+        int16_t requiredPop = static_cast<int16_t>(totalPabrik * PABRIK_POP_PER_UNIT);
+        if (s.population < requiredPop) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "Pabrik ke-%d butuh %d populasi (saat ini %d).",
+                     totalPabrik, requiredPop, s.population);
             setCityAlert(s, buf);
-            return true;
+            return false;
         }
-        if (slot.status == SLOT_ACTIVE) {
-            // Physical brick removed without selling
-            slot.permittedType = BLDG_EMPTY;
-            slot.status = SLOT_EMPTY;
-            char buf[128];
-            snprintf(buf, sizeof(buf), "Building removed from %s.", indexToSlotName(slotIdx));
-            setCityAlert(s, buf);
-            return true;
-        }
+    } else if (t == BLDG_PATUNG_MERDEKA && s.population < PATUNG_MIN_POP) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "Patung Merdeka butuh populasi >= %d (saat ini %d).",
+                 PATUNG_MIN_POP, s.population);
+        setCityAlert(s, buf);
         return false;
     }
 
-    // Non-empty LEGO brick detected
-    if (slot.status == SLOT_WAITING_PLACEMENT && seen == slot.permittedType) {
-        slot.status = SLOT_ACTIVE;
-        char buf[128];
-        snprintf(buf, sizeof(buf), "%s verified on %s and activated!",
-                 buildingTypeToName(seen), indexToSlotName(slotIdx));
-        setCityAlert(s, buf);
-        return true;
-    }
+    s.money -= spec.cost;
+    s.pendingPermits[static_cast<uint8_t>(t)]++;
 
-    if (slot.status == SLOT_ACTIVE && seen == slot.permittedType) {
-        return false; // Unchanged steady-state
-    }
-
-    if (slot.status == SLOT_EMPTY ||
-        (slot.status == SLOT_WAITING_PLACEMENT && seen != slot.permittedType)) {
-        slot.status = SLOT_ILLEGAL;
-        char buf[128];
-        snprintf(buf, sizeof(buf), "ILLEGAL BUILD on %s (%s)! Remove or buy permit.",
-                 indexToSlotName(slotIdx), buildingTypeToName(seen));
-        setCityAlert(s, buf);
-        return true;
-    }
-
-    return false;
-}
-
-inline bool sellBuildingSlot(CityState& s, int slotIdx) {
-    if (slotIdx < 0 || slotIdx >= NUM_SLOTS) return false;
-    GridSlot& slot = s.slots[slotIdx];
-    if (slot.status != SLOT_ACTIVE && slot.status != SLOT_WAITING_PLACEMENT) {
-        setCityAlert(s, "Nothing active to sell on that slot.");
-        return false;
-    }
-
-    int32_t refund = getBuildingCost(slot.permittedType) / 2;
-    s.money += refund;
-    slot.permittedType = BLDG_EMPTY;
-    slot.status = (slot.detectedType == BLDG_EMPTY) ? SLOT_EMPTY : SLOT_WAITING_REMOVAL;
-
-    char buf[128];
-    snprintf(buf, sizeof(buf), "Sold %s (+$%ld). Remove LEGO brick.",
-             indexToSlotName(slotIdx), static_cast<long>(refund));
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Izin %s dibeli (-Rp%ld)! Silakan pasang LEGO di baseplate.",
+             spec.displayName, static_cast<long>(spec.cost));
     setCityAlert(s, buf);
     return true;
 }
 
 inline bool purchaseLandB(CityState& s) {
     if (s.isBlockBUnlocked) {
-        setCityAlert(s, "Land B is already unlocked.");
+        setCityAlert(s, "Land B sudah terbuka.");
         return false;
     }
     if (s.money < COST_LAND_B) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "Need $%ld to unlock Land B (have $%ld).",
+        char buf[160];
+        snprintf(buf, sizeof(buf), "Butuh Rp%ld untuk membuka Land B (ada Rp%ld).",
                  static_cast<long>(COST_LAND_B), static_cast<long>(s.money));
         setCityAlert(s, buf);
         return false;
     }
     s.money -= COST_LAND_B;
     s.isBlockBUnlocked = true;
-    setCityAlert(s, "Land B unlocked ($1000)! Sending UNLOCK_BLOCK_B over ESP-MESH.");
+    setCityAlert(s, "Land B terbuka (-Rp1.500)! Mengirim UNLOCK_BLOCK_B via ESP-MESH.");
     return true;
 }
 
-inline void computeSunPwm(uint8_t sunPhase, uint8_t& whiteDuty, uint8_t& yellowDuty, bool& isNight) {
-    uint8_t p = (sunPhase > 100) ? 100 : sunPhase;
-    if (p <= 20) {
-        // Dawn: warm yellow ramps up, white begins softly
-        isNight = false;
-        yellowDuty = static_cast<uint8_t>(60 + (p * 195) / 20);
-        whiteDuty  = static_cast<uint8_t>((p * 120) / 20);
-    } else if (p <= 55) {
-        // Noon: bright white peak, yellow low
-        isNight = false;
-        whiteDuty  = 255;
-        yellowDuty = 60;
-    } else if (p <= 75) {
-        // Dusk: white dims, warm yellow peaks
-        isNight = false;
-        uint8_t k = p - 55; // 0..20
-        whiteDuty  = static_cast<uint8_t>(255 - (k * 255) / 20);
-        yellowDuty = static_cast<uint8_t>(60 + (k * 195) / 20);
-    } else {
-        // Night: Sun off, warm yellow streetlamps stay softly illuminated
-        isNight = true;
-        whiteDuty  = 0;
-        yellowDuty = 50;
-    }
-}
-
-inline float computeHybridAQI(const CityState& s) {
-    float baseMq = s.landA.mqAqi;
-    if (s.isBlockBUnlocked && s.landB.valid) {
-        baseMq = (s.landA.mqAqi + s.landB.mqAqi) * 0.5f;
-    }
-    float virtualDelta = 0.0f;
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        if (s.slots[i].status == SLOT_ACTIVE) {
-            virtualDelta += getBuildingAqiDelta(s.slots[i].permittedType);
+inline bool sellBuildingById(CityState& s, uint16_t id) {
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        PlacedBuilding& b = s.buildings[i];
+        if (b.id == id && (b.status == BSTATUS_ACTIVE || b.status == BSTATUS_ILLEGAL)) {
+            int32_t refund = (b.status == BSTATUS_ACTIVE) ? (getBuildingSpec(b.type).cost / 2) : 0;
+            s.money += refund;
+            const char* name = getBuildingSpec(b.type).displayName;
+            b.status = BSTATUS_WAIT_REMOVE;
+            recomputeCapacityAndStats(s);
+            char buf[160];
+            snprintf(buf, sizeof(buf), "Menjual %s #%u (+Rp%ld). Angkat LEGO dari grid (%u,%u).",
+                     name, static_cast<unsigned>(id), static_cast<long>(refund), b.gx, b.gy);
+            setCityAlert(s, buf);
+            return true;
         }
     }
-    float total = baseMq + virtualDelta;
-    return (total < 0.0f) ? 0.0f : total;
+    setCityAlert(s, "Bangunan tidak ditemukan untuk dijual.");
+    return false;
 }
 
-inline float computeUrbanHeatTemp(float rawTemp, int activeNonParkBuildings, int activeParks) {
-    int unbuffered = activeNonParkBuildings - activeParks;
-    if (unbuffered < 0) unbuffered = 0;
-    return rawTemp + static_cast<float>(unbuffered) * UHI_TEMP_PER_BLDG;
-}
+inline int reconcileVisionFrame(CityState& s, const VisionDetection* objs, int count) {
+    bool matched[MAX_BUILDINGS] = {false};
+    int changes = 0;
 
-inline void runEconomyTick(CityState& s) {
-    // 1. Update Hybrid AQI & Urban Heat Island
-    s.cityAqi = computeHybridAQI(s);
+    for (int k = 0; k < count; ++k) {
+        const VisionDetection& d = objs[k];
+        if (d.type == BLDG_NONE) continue;
+        if (d.gx >= GRID_COLS || d.gy >= GRID_ROWS) continue;
 
-    int nonParksA = 0, parksA = 0;
-    int nonParksB = 0, parksB = 0;
-    for (int i = 0; i < LAND_A_SLOTS; ++i) {
-        if (s.slots[i].status == SLOT_ACTIVE) {
-            if (s.slots[i].permittedType == BLDG_PARK) parksA++;
-            else nonParksA++;
+        // Ignore Land B region while locked
+        if (d.gy > LAND_A_MAX_ROW && !s.isBlockBUnlocked) {
+            setCityAlert(s, "Deteksi LEGO di Land B diabaikan (Land B masih terkunci).");
+            continue;
         }
-    }
-    for (int i = LAND_A_SLOTS; i < NUM_SLOTS; ++i) {
-        if (s.slots[i].status == SLOT_ACTIVE) {
-            if (s.slots[i].permittedType == BLDG_PARK) parksB++;
-            else nonParksB++;
-        }
-    }
-    s.effectiveTempA = computeUrbanHeatTemp(s.landA.tempC, nonParksA, parksA);
-    s.effectiveTempB = computeUrbanHeatTemp(s.landB.tempC, nonParksB, parksB);
 
-    // 2. Determine Night status & LDR daylight factor
-    uint8_t dummyW = 0, dummyY = 0;
-    bool phaseNight = false;
-    computeSunPwm(s.sunPhase, dummyW, dummyY, phaseNight);
-
-    float avgLdr = s.landA.ldrPct;
-    if (s.isBlockBUnlocked && s.landB.valid) {
-        avgLdr = (s.landA.ldrPct + s.landB.ldrPct) * 0.5f;
-    }
-    if (avgLdr < 0.0f) avgLdr = 0.0f;
-    if (avgLdr > 100.0f) avgLdr = 100.0f;
-    s.isNight = phaseNight || (avgLdr < 20.0f);
-
-    // 3. Calculate per-tick economy
-    bool smogPenalty = (s.cityAqi > SMOG_AQI_THRESHOLD);
-    int32_t grossIncome = 0;
-    int32_t upkeep = 0;
-
-    for (int i = 0; i < NUM_SLOTS; ++i) {
-        if (s.slots[i].status != SLOT_ACTIVE) continue;
-        BuildingType bt = s.slots[i].permittedType;
-        if (bt == BLDG_HOUSE) {
-            int32_t inc = INCOME_HOUSE;
-            if (smogPenalty) inc /= 2; // -50% when AQI > 150
-            grossIncome += inc;
-        } else if (bt == BLDG_FACTORY) {
-            grossIncome += INCOME_FACTORY;
-        } else if (bt == BLDG_PARK) {
-            upkeep += (-INCOME_PARK);
-        } else if (bt == BLDG_SOLAR) {
-            if (!s.isNight) {
-                int32_t solarInc = static_cast<int32_t>(roundf(INCOME_SOLAR_MAX * (avgLdr / 100.0f)));
-                grossIncome += solarInc;
+        // Match against existing tracked building within +/- MATCH_TOLERANCE studs
+        int foundIdx = -1;
+        int bestDist = 999;
+        for (int i = 0; i < MAX_BUILDINGS; ++i) {
+            if (s.buildings[i].status == BSTATUS_EMPTY || matched[i]) continue;
+            if (s.buildings[i].type != d.type) continue;
+            int dx = abs(static_cast<int>(s.buildings[i].gx) - static_cast<int>(d.gx));
+            int dy = abs(static_cast<int>(s.buildings[i].gy) - static_cast<int>(d.gy));
+            if (dx <= MATCH_TOLERANCE && dy <= MATCH_TOLERANCE && (dx + dy) < bestDist) {
+                bestDist = dx + dy;
+                foundIdx = i;
             }
         }
+
+        if (foundIdx >= 0) {
+            matched[foundIdx] = true;
+            s.buildings[foundIdx].gx = d.gx;
+            s.buildings[foundIdx].gy = d.gy;
+            s.buildings[foundIdx].missingFrames = 0;
+            continue;
+        }
+
+        // New physical LEGO placed -> find free slot
+        int emptySlot = -1;
+        for (int i = 0; i < MAX_BUILDINGS; ++i) {
+            if (s.buildings[i].status == BSTATUS_EMPTY) {
+                emptySlot = i;
+                break;
+            }
+        }
+        if (emptySlot < 0) continue;
+
+        uint8_t tIdx = static_cast<uint8_t>(d.type);
+        PlacedBuilding& nb = s.buildings[emptySlot];
+        nb.id = s.nextBuildingId++;
+        nb.type = d.type;
+        nb.gx = d.gx;
+        nb.gy = d.gy;
+        nb.missingFrames = 0;
+        matched[emptySlot] = true;
+
+        if (s.pendingPermits[tIdx] > 0) {
+            s.pendingPermits[tIdx]--;
+            nb.status = BSTATUS_ACTIVE;
+            recomputeCapacityAndStats(s);
+            const BuildingSpec& spec = getBuildingSpec(d.type);
+            if (spec.moveInPop > 0) {
+                s.population += spec.moveInPop;
+                if (s.population > s.maxPopulation) s.population = s.maxPopulation;
+            }
+            char buf[160];
+            snprintf(buf, sizeof(buf), "%s aktif di (%u,%u)!", spec.displayName, d.gx, d.gy);
+            setCityAlert(s, buf);
+        } else {
+            nb.status = BSTATUS_ILLEGAL;
+            char buf[160];
+            snprintf(buf, sizeof(buf), "ILEGAL: %s di (%u,%u) tanpa izin! Beli izin atau angkat.",
+                     getBuildingSpec(d.type).displayName, d.gx, d.gy);
+            setCityAlert(s, buf);
+        }
+        changes++;
     }
 
-    if (s.mayorOnSite && grossIncome > 0) {
-        grossIncome = static_cast<int32_t>(roundf(grossIncome * 1.10f));
+    // Increment missingFrames for unmatched buildings; clear after REMOVE_MISS_FRAMES
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        if (s.buildings[i].status == BSTATUS_EMPTY || matched[i]) continue;
+        s.buildings[i].missingFrames++;
+        if (s.buildings[i].missingFrames >= REMOVE_MISS_FRAMES) {
+            s.buildings[i].status = BSTATUS_EMPTY;
+            s.buildings[i].type = BLDG_NONE;
+            s.buildings[i].id = 0;
+            s.buildings[i].missingFrames = 0;
+            recomputeCapacityAndStats(s);
+            changes++;
+        }
     }
 
-    if (s.isNight) {
-        upkeep += NIGHT_STREETLIGHT_COST;
+    return changes;
+}
+
+inline void computeClimateState(const CityState& s, float& happinessDelta,
+                                int16_t& mortality, float& energyFactor, bool& isExtreme) {
+    float temp = s.landA.tempC;
+    float hum  = s.landA.humPct;
+    if (s.isBlockBUnlocked && s.landB.valid) {
+        temp = (s.landA.tempC + s.landB.tempC) * 0.5f;
+        hum  = (s.landA.humPct + s.landB.humPct) * 0.5f;
     }
 
-    int32_t net = grossIncome - upkeep;
-    s.lastTickIncome = net;
-    s.money += net;
+    bool extTemp = (temp < TEMP_EXTREME_MIN || temp > TEMP_EXTREME_MAX);
+    bool extHum  = (hum  < HUM_EXTREME_MIN  || hum  > HUM_EXTREME_MAX);
+    bool abnTemp = (temp < TEMP_IDEAL_MIN   || temp > TEMP_IDEAL_MAX);
+    bool abnHum  = (hum  < HUM_IDEAL_MIN    || hum  > HUM_IDEAL_MAX);
+
+    if (extTemp || extHum) {
+        isExtreme = true;
+        happinessDelta = -6.0f;
+        mortality = 2;
+        energyFactor = 0.60f; // -40% energy production under extreme climate
+    } else if (abnTemp || abnHum) {
+        isExtreme = false;
+        happinessDelta = -3.0f;
+        mortality = 0;
+        energyFactor = 1.0f;
+    } else {
+        isExtreme = false;
+        happinessDelta = 0.0f;
+        mortality = 0;
+        energyFactor = 1.0f;
+    }
+}
+
+inline void triggerRandomEvent(CityState& s, uint32_t seed) {
+    uint8_t idx = static_cast<uint8_t>((seed % (NUM_RANDOM_EVENTS - 1)) + 1);
+    RandomEventType ev = static_cast<RandomEventType>(idx);
+    s.activeEvent = ev;
+    s.eventHoursRemaining = EVENT_DURATION_HRS;
+    s.eventsThisMonth++;
+
+    switch (ev) {
+        case EVT_FESTIVAL:
+            s.happiness += 15.0f;
+            break;
+        case EVT_BOOM:
+            s.money += 300;
+            break;
+        case EVT_HEATWAVE:
+            s.happiness -= 10.0f;
+            s.cityPollution += 10.0f;
+            break;
+        case EVT_SMOG:
+            s.cityPollution += 25.0f;
+            s.happiness -= 8.0f;
+            break;
+        case EVT_BLACKOUT:
+            s.happiness -= 10.0f;
+            break;
+        case EVT_IMMIGRATION:
+            s.population += 8;
+            if (s.population > s.maxPopulation) s.population = s.maxPopulation;
+            break;
+        case EVT_GREEN_SUBSIDY:
+            s.money += 200;
+            s.cityPollution = fmaxf(0.0f, s.cityPollution - 10.0f);
+            break;
+        default:
+            break;
+    }
+    if (s.happiness > 100.0f) s.happiness = 100.0f;
+    if (s.happiness < 0.0f) s.happiness = 0.0f;
+
+    char buf[160];
+    snprintf(buf, sizeof(buf), "Event Acak: %s!", randomEventToName(ev));
+    setCityAlert(s, buf);
+}
+
+inline void runHourlyTick(CityState& s) {
+    // 1. Advance Game Clock (24 hrs/day, 30 days/month)
+    s.totalHours++;
+    s.gameHour++;
+    bool newDay = false;
+    if (s.gameHour >= 24) {
+        s.gameHour = 0;
+        s.gameDay++;
+        newDay = true;
+        if (s.gameDay > 30) {
+            s.gameDay = 1;
+            s.gameMonth++;
+            s.eventsThisMonth = 0;
+        }
+    }
+
+    // 2. Ensure >= 3 Random Events per 30-day Month (days 8, 16, 24)
+    if (newDay && (s.gameDay == 8 || s.gameDay == 16 || s.gameDay == 24) && s.eventsThisMonth < 3) {
+        triggerRandomEvent(s, s.totalHours * 2654435761u + static_cast<uint32_t>(s.money));
+    }
+    if (s.eventHoursRemaining > 0) {
+        s.eventHoursRemaining--;
+        if (s.eventHoursRemaining == 0) {
+            s.activeEvent = EVT_NONE;
+        }
+    }
+
+    // 3. Evaluate DHT11 Climate
+    float climateHapDelta = 0.0f;
+    int16_t climateMort = 0;
+    float energyFactor = 1.0f;
+    bool isExt = false;
+    computeClimateState(s, climateHapDelta, climateMort, energyFactor, isExt);
+    s.extremeClimate = isExt;
+
+    // 4. Accumulate Building Effects
+    int32_t grossMoney = 0;
+    int16_t eProd = 0;
+    int16_t eCons = 0;
+    float polDelta = 0.0f;
+    float hapDelta = 0.0f;
+    int16_t dailyPopGrow = 0;
+
+    for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        if (s.buildings[i].status != BSTATUS_ACTIVE) continue;
+        const BuildingSpec& spec = getBuildingSpec(s.buildings[i].type);
+        grossMoney += spec.hourlyMoney;
+        if (spec.hourlyEnergy >= 0) {
+            eProd += static_cast<int16_t>(roundf(spec.hourlyEnergy * energyFactor));
+        } else {
+            eCons += static_cast<int16_t>(-spec.hourlyEnergy);
+        }
+        polDelta += spec.hourlyPollution;
+        hapDelta += spec.hourlyHappiness;
+        dailyPopGrow += spec.dailyPopGrow;
+    }
+
+    if (s.activeEvent == EVT_BLACKOUT) {
+        eProd = (eProd > 10) ? (eProd - 10) : 0;
+    }
+
+    s.energyProduced = eProd;
+    s.energyConsumed = eCons;
+    s.blackoutActive = (eCons > eProd);
+
+    // 5. Hybrid MQ-02 Sensor + Virtual Building Pollution
+    float sensorPol = s.landA.mqPollution;
+    if (s.isBlockBUnlocked && s.landB.valid) {
+        sensorPol = (s.landA.mqPollution + s.landB.mqPollution) * 0.5f;
+    }
+    // Blend real sensor floor with cumulative virtual building pollution
+    float nextPol = (s.cityPollution * 0.7f + sensorPol * 0.3f) + polDelta;
+    if (nextPol < 0.0f) nextPol = 0.0f;
+    s.cityPollution = nextPol;
+
+    // 6. Pollution & Blackout Penalties
+    int16_t polMort = 0;
+    if (s.cityPollution > POLLUTION_SEV_THRESH) {
+        hapDelta -= 8.0f;
+        polMort = 2;
+    } else if (s.cityPollution > POLLUTION_MOD_THRESH) {
+        hapDelta -= 4.0f;
+    }
+    if (s.blackoutActive) {
+        hapDelta -= 5.0f;
+    }
+
+    // 7. Update Happiness & Check Anarchy
+    s.happiness += hapDelta + climateHapDelta;
+    if (s.happiness > 100.0f) s.happiness = 100.0f;
+    if (s.happiness < 0.0f) s.happiness = 0.0f;
+    s.anarchyActive = (s.happiness < ANARCHY_HAP_THRESH);
+
+    // 8. Income Penalties (Blackout / Anarchy) & BLE Mayor +10% Boost
+    if (s.blackoutActive) grossMoney /= 2;
+    if (s.anarchyActive)  grossMoney /= 2;
+    if (s.mayorOnSite && grossMoney > 0) {
+        grossMoney = static_cast<int32_t>(roundf(grossMoney * 1.10f));
+    }
+    s.lastHourlyMoney = grossMoney;
+    s.money += grossMoney;
     if (s.money < 0) s.money = 0;
-    s.tickCount++;
+
+    // 9. Daily Population Growth & Mortality
+    if (newDay && !s.anarchyActive && !s.extremeClimate) {
+        s.population += dailyPopGrow;
+    }
+    int16_t totalMort = climateMort + polMort + (s.anarchyActive ? 2 : 0);
+    s.population -= totalMort;
+    if (s.population > s.maxPopulation) s.population = s.maxPopulation;
+    if (s.population < 0) s.population = 0;
 }

@@ -3,75 +3,82 @@
 #include <stdint.h>
 
 // ============================================================================
-// BlockCity RTOS Shared Protocol, Economy Constants & Virtual Pins
+// BlockCity RTOS v2 Shared Protocol, 7-Building Ruleset & 22x23 Grid Constants
 // ============================================================================
 
 enum BuildingType : uint8_t {
-    BLDG_EMPTY = 0,
-    BLDG_HOUSE = 1,
-    BLDG_FACTORY = 2,
-    BLDG_PARK = 3,
-    BLDG_SOLAR = 4
+    BLDG_NONE           = 0,
+    BLDG_RUMAH          = 1,
+    BLDG_PLTN           = 2,
+    BLDG_SUNGAI         = 3,
+    BLDG_HUTAN          = 4,
+    BLDG_PABRIK         = 5,
+    BLDG_GEDUNG         = 6,
+    BLDG_PATUNG_MERDEKA = 7,
+    NUM_BUILDING_TYPES  = 8
 };
 
-enum SlotStatus : uint8_t {
-    SLOT_EMPTY = 0,
-    SLOT_WAITING_PLACEMENT = 1,
-    SLOT_ACTIVE = 2,
-    SLOT_ILLEGAL = 3,
-    SLOT_WAITING_REMOVAL = 4
+enum BuildingStatus : uint8_t {
+    BSTATUS_EMPTY       = 0,
+    BSTATUS_ACTIVE      = 1,
+    BSTATUS_ILLEGAL     = 2,
+    BSTATUS_WAIT_REMOVE = 3
 };
 
-static constexpr int NUM_SLOTS = 8;
-static constexpr int LAND_A_SLOTS = 4; // Indices 0..3 -> A1..A4
-static constexpr int LAND_B_SLOTS = 4; // Indices 4..7 -> B1..B4
+enum RandomEventType : uint8_t {
+    EVT_NONE          = 0,
+    EVT_FESTIVAL      = 1, // +15 Happiness
+    EVT_BOOM          = 2, // +Rp 300 bonus
+    EVT_HEATWAVE      = 3, // -10 Happiness, +10 Pollution
+    EVT_SMOG          = 4, // +25 Pollution, -8 Happiness
+    EVT_BLACKOUT      = 5, // -10 Energy reserve & -10 Happiness
+    EVT_IMMIGRATION   = 6, // +8 Population (capped by maxPop)
+    EVT_GREEN_SUBSIDY = 7, // +Rp 200 & -10 Pollution
+    NUM_RANDOM_EVENTS = 8
+};
 
-// Economy Ruleset (per 10-second simulation tick)
-static constexpr int32_t STARTING_MONEY         = 500;
-static constexpr int32_t COST_HOUSE             = 100;
-static constexpr int32_t COST_FACTORY           = 250;
-static constexpr int32_t COST_PARK              = 150;
-static constexpr int32_t COST_SOLAR             = 300;
-static constexpr int32_t COST_LAND_B            = 1000;
+// Baseplate Grid Dimensions (22 cols x 23 rows)
+static constexpr uint8_t GRID_COLS          = 22;
+static constexpr uint8_t GRID_ROWS          = 23;
+static constexpr uint8_t LAND_A_MAX_ROW     = 11; // Rows 0..11 = Land A (Top)
+                                                  // Rows 12..22 = Land B (Bottom)
+static constexpr int     MAX_BUILDINGS      = 24;
+static constexpr uint8_t MATCH_TOLERANCE    = 2;  // +/- 2 studs centroid match tolerance
+static constexpr uint8_t REMOVE_MISS_FRAMES = 3;  // Consecutive missing frames before removal
 
-static constexpr int32_t INCOME_HOUSE           = 20;
-static constexpr int32_t INCOME_FACTORY         = 65;
-static constexpr int32_t INCOME_PARK            = -5;   // Municipal upkeep
-static constexpr int32_t INCOME_SOLAR_MAX       = 30;   // Scaled by LDR daylight %
-static constexpr int32_t NIGHT_STREETLIGHT_COST = 10;   // Deducted per tick at night
+// Starter & Balancing Constants (Currency: Indonesian Rupiah, Rp)
+static constexpr int32_t STARTER_MONEY      = 1000;
+static constexpr int16_t STARTER_POP        = 10;
+static constexpr int16_t STARTER_MAX_POP    = 10;
+static constexpr float   STARTER_HAPPINESS  = 70.0f;
+static constexpr int32_t COST_LAND_B        = 1500;
 
-static constexpr float   AQI_DELTA_HOUSE        = 2.0f;
-static constexpr float   AQI_DELTA_FACTORY      = 25.0f;
-static constexpr float   AQI_DELTA_PARK         = -18.0f;
-static constexpr float   AQI_DELTA_SOLAR        = 0.0f;
-static constexpr float   SMOG_AQI_THRESHOLD     = 150.0f;
-static constexpr float   UHI_TEMP_PER_BLDG      = 0.5f;
+// Building Requirements & Thresholds
+static constexpr int16_t PABRIK_POP_PER_UNIT  = 10;
+static constexpr int16_t PATUNG_MIN_POP       = 50;
+static constexpr float   POLLUTION_MOD_THRESH = 60.0f;
+static constexpr float   POLLUTION_SEV_THRESH = 100.0f;
+static constexpr float   ANARCHY_HAP_THRESH   = 30.0f;
 
-// Timing Constants (ms)
-static constexpr uint32_t ECONOMY_TICK_MS       = 10000;
-static constexpr uint32_t SUN_STEP_MS           = 2000;
-static constexpr uint32_t SENSOR_POLL_MS        = 2500;
-static constexpr uint32_t MESH_TELEMETRY_MS     = 3000;
+// DHT11 Climate Thresholds (Ideal: 20-32 C, 40-75% RH)
+static constexpr float TEMP_IDEAL_MIN    = 20.0f;
+static constexpr float TEMP_IDEAL_MAX    = 32.0f;
+static constexpr float TEMP_EXTREME_MIN  = 18.0f;
+static constexpr float TEMP_EXTREME_MAX  = 36.0f;
+static constexpr float HUM_IDEAL_MIN     = 40.0f;
+static constexpr float HUM_IDEAL_MAX     = 75.0f;
+static constexpr float HUM_EXTREME_MIN   = 30.0f;
+static constexpr float HUM_EXTREME_MAX   = 85.0f;
+
+// Game Clock (1 game-hour = 60,000 ms at 1x speed; 24 hrs/day, 30 days/month)
+static constexpr uint32_t BASE_GAME_HOUR_MS  = 60000;
+static constexpr uint32_t SENSOR_POLL_MS     = 2500;
+static constexpr uint32_t MESH_TELEMETRY_MS  = 3000;
+static constexpr uint8_t  EVENT_DURATION_HRS = 4;
 
 // ESP-MESH Command Keys
 #define CMD_HELLO_EXPANSION "HELLO_EXPANSION"
 #define CMD_UNLOCK_BLOCK_B  "UNLOCK_BLOCK_B"
 #define CMD_LOCK_BLOCK_B    "LOCK_BLOCK_B"
-#define CMD_SYNC_SUN        "SYNC_SUN"
 #define CMD_TELEMETRY_B     "TELEMETRY_B"
-#define CMD_STATUS_ACK      "STATUS_ACK"
-
-// Blynk Virtual Pin Mapping
-#define VPIN_COMMAND        V0   // String input: BUY:HOUSE:A1, SELL:A2, BUY:LAND_B, RESET
-#define VPIN_JSON_STATE     V1   // String output: Compact JSON state snapshot
-#define VPIN_MONEY          V2   // Integer output: City Treasury ($)
-#define VPIN_CITY_AQI       V3   // Float output: Hybrid City AQI
-#define VPIN_LAND_A_TEMP    V4   // Float output: Land A Effective Temp (C)
-#define VPIN_LAND_A_HUM     V5   // Float output: Land A Humidity (%)
-#define VPIN_LAND_B_TEMP    V6   // Float output: Land B Effective Temp (C)
-#define VPIN_LAND_B_HUM     V7   // Float output: Land B Humidity (%)
-#define VPIN_LAND_A_LDR     V8   // Float output: Land A Sunlight (%)
-#define VPIN_LAND_B_LDR     V9   // Float output: Land B Sunlight (%)
-#define VPIN_SUN_SLIDER     V10  // Integer input (0..100, or -1 for auto cycle)
-#define VPIN_ALERTS         V11  // String output: Status & Illegal Build / Smog alerts
-#define VPIN_BUY_LAND_B     V12  // Button input: 1 = Trigger Buy Land B ($1000)
+#define CMD_SYNC_TIME       "SYNC_TIME"

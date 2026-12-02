@@ -1,24 +1,29 @@
 #pragma once
 
 // ============================================================================
-// BlockCity RTOS Hardware Pin Configuration
-// Symmetric sensor/actuator layout for ESP32-1 (Land A) and ESP32-2 (Land B)
+// BlockCity RTOS v2 Hardware Pin Configuration
+// Symmetric sensor layout for ESP32-1 (Land A) and ESP32-2 (Land B)
+// Sensors: DHT11 + MQ-02 Gas ONLY (LDR removed; external Sun LEDs postponed)
 // ============================================================================
+
+// Postponed external Sun/Streetlamp LEDs (0 = disabled; 3D Web renders Day/Night)
+#define ENABLE_SUN_LEDS 0
 
 // --- Land A (ESP32-1) & Land B (ESP32-2) Per-Land Pins ---
 // IMPORTANT: Analog inputs MUST use ADC1 (GPIO 32-39).
 // ADC2 pins are unusable while Wi-Fi / ESP-MESH is active.
-#define PIN_DHT         21   // DHT11 Data (use 4.7k-10k pull-up if bare sensor)
-#define PIN_MQ_AO       34   // ADC1_CH6: MQ-135/MQ-2 Analog Out via 1k+2k voltage divider (<=3.3V)
-#define PIN_LDR_AO      35   // ADC1_CH7: LDR + 10k pull-down divider powered from 3.3V
+#define PIN_DHT         21   // DHT11 Data (use 4.7k-10k pull-up if bare 4-pin sensor)
+#define PIN_MQ_AO       34   // ADC1_CH6: MQ-02 Analog Out via 1k+2k voltage divider (<=3.33V)
+#define PIN_STATUS_LED   2   // Onboard ESP32 Blue Status LED (Land A heartbeat / Land B state)
+#define PIN_WAKE_BTN    33   // Land B External Hello/Wake Input (INPUT_PULLUP)
 
-#define PIN_LED_WHITE   25   // PWM -> NPN Transistor (2N2222/BC547) -> White Sun LED Bank
-#define PIN_LED_YELLOW  26   // PWM -> NPN Transistor (2N2222/BC547) -> Yellow Sun/Streetlamp Bank
-#define PIN_STATUS_LED  27   // Zone Status LED (Land A heartbeat / Land B lock/unlock indicator)
-#define PIN_FAN_ALERT   32   // Smog Exhaust Fan / Buzzer Alert Trigger (Active HIGH when AQI > 150)
-#define PIN_WAKE_BTN    33   // Land B External Wake / Hot-Plug Sense Input (RTC GPIO)
+#if ENABLE_SUN_LEDS
+#define PIN_LED_WHITE   25
+#define PIN_LED_YELLOW  26
+#define PIN_FAN_ALERT   32
+#endif
 
-// PWM Settings (Arduino Core 3.x ledcAttach)
+// PWM Settings (Arduino Core 3.x ledcAttach / ledcAttachChannel)
 #define PWM_FREQ_HZ     5000
 #define PWM_RES_BITS    8
 

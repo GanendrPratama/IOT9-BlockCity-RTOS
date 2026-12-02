@@ -8,25 +8,24 @@
 #include "soc/rtc_cntl_reg.h"
 #include "soc/soc.h"
 
+#include "board_mapper.h"
 #include "city_logic.h"
 #include "city_protocol.h"
 #include "fomo_config.h"
-#include "grid_mapper.h"
 #include "pin_config.h"
 #include "secrets.h"
 
 #if USE_EDGE_IMPULSE_FOMO
-// After exporting your Edge Impulse Arduino Library into lib/, include its header here:
+// After exporting your 7-class Edge Impulse Arduino Library into lib/, include its header here:
 #include <BlockCity_FOMO_inferencing.h>
 #endif
 
 // ============================================================================
-// BlockCity RTOS — ESP32-CAM Overhead Edge Vision & Dataset Capture Node
+// BlockCity RTOS v2 — ESP32-CAM Overhead 22x23 Vision & Dataset Capture Node
 // ============================================================================
 
 static WebServer camServer(80);
 static SemaphoreHandle_t camMutex = nullptr;
-static SlotDebouncer debouncer(VISION_DEBOUNCE_FRAMES);
 static uint8_t softFillDuty = CAM_SOFT_FILL_DUTY;
 static bool cameraReady = false;
 
@@ -48,7 +47,6 @@ static int eiGetFeatureData(size_t offset, size_t length, float* outPtr) {
 #endif
 
 static bool initCamera() {
-    // Hardware power-cycle camera sensor via PWDN to clear wedged state after reset
     pinMode(PWDN_GPIO_NUM, OUTPUT);
     digitalWrite(PWDN_GPIO_NUM, HIGH);
     delay(100);
@@ -56,32 +54,32 @@ static bool initCamera() {
     delay(100);
 
     camera_config_t config = {};
-    config.ledc_channel = LEDC_CHANNEL_0;
-    config.ledc_timer   = LEDC_TIMER_0;
-    config.pin_d0       = Y2_GPIO_NUM;
-    config.pin_d1       = Y3_GPIO_NUM;
-    config.pin_d2       = Y4_GPIO_NUM;
-    config.pin_d3       = Y5_GPIO_NUM;
-    config.pin_d4       = Y6_GPIO_NUM;
-    config.pin_d5       = Y7_GPIO_NUM;
-    config.pin_d6       = Y8_GPIO_NUM;
-    config.pin_d7       = Y9_GPIO_NUM;
-    config.pin_xclk     = XCLK_GPIO_NUM;
-    config.pin_pclk     = PCLK_GPIO_NUM;
-    config.pin_vsync    = VSYNC_GPIO_NUM;
-    config.pin_href     = HREF_GPIO_NUM;
-    config.pin_sccb_sda = SIOD_GPIO_NUM;
-    config.pin_sccb_scl = SIOC_GPIO_NUM;
-    config.pin_pwdn     = PWDN_GPIO_NUM;
-    config.pin_reset    = RESET_GPIO_NUM;
-    config.xclk_freq_hz = 10000000; // 10 MHz is more reliable for OV2640 SCCB probe on clone boards
+    config.ledc_channel  = LEDC_CHANNEL_0;
+    config.ledc_timer    = LEDC_TIMER_0;
+    config.pin_d0        = Y2_GPIO_NUM;
+    config.pin_d1        = Y3_GPIO_NUM;
+    config.pin_d2        = Y4_GPIO_NUM;
+    config.pin_d3        = Y5_GPIO_NUM;
+    config.pin_d4        = Y6_GPIO_NUM;
+    config.pin_d5        = Y7_GPIO_NUM;
+    config.pin_d6        = Y8_GPIO_NUM;
+    config.pin_d7        = Y9_GPIO_NUM;
+    config.pin_xclk      = XCLK_GPIO_NUM;
+    config.pin_pclk      = PCLK_GPIO_NUM;
+    config.pin_vsync     = VSYNC_GPIO_NUM;
+    config.pin_href      = HREF_GPIO_NUM;
+    config.pin_sccb_sda  = SIOD_GPIO_NUM;
+    config.pin_sccb_scl  = SIOC_GPIO_NUM;
+    config.pin_pwdn      = PWDN_GPIO_NUM;
+    config.pin_reset     = RESET_GPIO_NUM;
+    config.xclk_freq_hz  = 10000000;
     config.sccb_i2c_port = 0;
-    config.pixel_format = (CAM_MODE == CAM_OPERATING_MODE_CAPTURE) ? PIXFORMAT_JPEG : PIXFORMAT_RGB565;
-    config.frame_size   = FRAMESIZE_240X240;
-    config.jpeg_quality = 12;
-    config.fb_count     = psramFound() ? 2 : 1;
-    config.fb_location  = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
-    config.grab_mode    = CAMERA_GRAB_LATEST;
+    config.pixel_format  = (CAM_MODE == CAM_OPERATING_MODE_CAPTURE) ? PIXFORMAT_JPEG : PIXFORMAT_RGB565;
+    config.frame_size    = FRAMESIZE_240X240;
+    config.jpeg_quality  = 12;
+    config.fb_count      = psramFound() ? 2 : 1;
+    config.fb_location   = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+    config.grab_mode     = CAMERA_GRAB_LATEST;
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
@@ -98,13 +96,18 @@ static bool initCamera() {
     return true;
 }
 
-static void postVisionEvent(int slotIdx, BuildingType bldg, float conf) {
+static void postVisionFrame(const VisionDetection* objs, int count) {
     if (WiFi.status() != WL_CONNECTED) return;
 
     JsonDocument doc;
-    doc["slot"] = indexToSlotName(slotIdx);
-    doc["building"] = buildingTypeToName(bldg);
-    doc["confidence"] = conf;
+    JsonArray arr = doc["objects"].to<JsonArray>();
+    for (int i = 0; i < count; ++i) {
+        JsonObject o = arr.add<JsonObject>();
+        o["type"] = buildingTypeToName(objs[i].type);
+        o["gx"]   = objs[i].gx;
+        o["gy"]   = objs[i].gy;
+        o["conf"] = objs[i].conf;
+    }
 
     String payload;
     serializeJson(doc, payload);
@@ -115,46 +118,8 @@ static void postVisionEvent(int slotIdx, BuildingType bldg, float conf) {
     http.setTimeout(1500);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(payload);
-    Serial.printf("[CAM] POST %s -> HTTP %d\n", payload.c_str(), code);
+    Serial.printf("[CAM] POST %d objs -> HTTP %d\n", count, code);
     http.end();
-}
-
-// Lightweight fallback RGB signature classifier when USE_EDGE_IMPULSE_FOMO == 0
-static BuildingType classifyRoiColorFallback(const uint16_t* rgb565, int w, int h, const SlotRoi& roi) {
-    int x0 = static_cast<int>(roi.minX * w);
-    int x1 = static_cast<int>(roi.maxX * w);
-    int y0 = static_cast<int>(roi.minY * h);
-    int y1 = static_cast<int>(roi.maxY * h);
-
-    uint32_t count = 0;
-    uint32_t sumR = 0, sumG = 0, sumB = 0;
-    for (int y = y0; y < y1; y += 2) {
-        for (int x = x0; x < x1; x += 2) {
-            uint16_t px = rgb565[y * w + x];
-            uint8_t r = ((px >> 11) & 0x1F) << 3;
-            uint8_t g = ((px >> 5) & 0x3F) << 2;
-            uint8_t b = (px & 0x1F) << 3;
-            sumR += r;
-            sumG += g;
-            sumB += b;
-            count++;
-        }
-    }
-    if (count == 0) return BLDG_EMPTY;
-
-    float avgR = static_cast<float>(sumR) / count;
-    float avgG = static_cast<float>(sumG) / count;
-    float avgB = static_cast<float>(sumB) / count;
-    float maxC = fmaxf(avgR, fmaxf(avgG, avgB));
-    float minC = fminf(avgR, fminf(avgG, avgB));
-
-    // Low saturation neutral gray/white baseplate studs -> empty slot
-    if ((maxC - minC) < 22.0f && avgR > 80.0f) return BLDG_EMPTY;
-    if (avgR > avgG + 35.0f && avgR > avgB + 35.0f) return BLDG_FACTORY; // Red brick
-    if (avgG > avgR + 25.0f && avgG > avgB + 20.0f) return BLDG_PARK;    // Green brick
-    if (avgB > avgR + 25.0f && avgB > avgG + 10.0f) return BLDG_HOUSE;   // Blue/Yellow house
-    if (avgR < 65.0f && avgG < 65.0f && avgB < 85.0f) return BLDG_SOLAR; // Dark solar panel
-    return BLDG_EMPTY;
 }
 
 static void handleRoot() {
@@ -163,40 +128,35 @@ static void handleRoot() {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>BlockCity RTOS — ESP32-CAM FOMO Grid Alignment</title>
+  <title>BlockCity RTOS v2 — ESP32-CAM 22x23 Grid Alignment</title>
   <style>
-    body { font-family: Arial, sans-serif; background: #111827; color: #f3f4f6; text-align: center; margin: 20px; }
+    body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; text-align: center; margin: 20px; }
     .stage { position: relative; display: inline-block; border: 2px solid #38bdf8; }
     img { display: block; width: 480px; height: 480px; }
-    .roi { position: absolute; border: 1px dashed #22c55e; color: #22c55e; font-size: 12px; font-weight: bold; box-sizing: border-box; pointer-events: none; }
-    .controls { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-    button, a.btn { background: #0284c7; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; text-decoration: none; }
+    .land-a { position: absolute; left: 2%; top: 2%; width: 96%; height: 50%; border: 2px dashed #22c55e; color: #22c55e; font-weight: bold; font-size: 13px; box-sizing: border-box; pointer-events: none; text-align: left; padding: 6px; }
+    .land-b { position: absolute; left: 2%; top: 52%; width: 96%; height: 46%; border: 2px dashed #eab308; color: #eab308; font-weight: bold; font-size: 13px; box-sizing: border-box; pointer-events: none; text-align: left; padding: 6px; }
+    .controls { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; align-items: center; }
+    button, a.btn { background: #0284c7; color: white; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; text-decoration: none; font-size: 14px; }
   </style>
 </head>
 <body>
-  <h2>BlockCity RTOS — Overhead Baseplate Alignment & Capture UI</h2>
+  <h2>BlockCity RTOS v2 — 22x23 Overhead Baseplate Alignment & Capture</h2>
   <div class="stage">
     <img id="preview" src="/capture.jpg" alt="Camera Frame" />
-    <div class="roi" style="left:5%;top:8%;width:21%;height:40%;">A1</div>
-    <div class="roi" style="left:27%;top:8%;width:21%;height:40%;">A2</div>
-    <div class="roi" style="left:5%;top:52%;width:21%;height:40%;">A3</div>
-    <div class="roi" style="left:27%;top:52%;width:21%;height:40%;">A4</div>
-    <div class="roi" style="left:52%;top:8%;width:21%;height:40%;border-color:#f59e0b;color:#f59e0b;">B1</div>
-    <div class="roi" style="left:74%;top:8%;width:21%;height:40%;border-color:#f59e0b;color:#f59e0b;">B2</div>
-    <div class="roi" style="left:52%;top:52%;width:21%;height:40%;border-color:#f59e0b;color:#f59e0b;">B3</div>
-    <div class="roi" style="left:74%;top:52%;width:21%;height:40%;border-color:#f59e0b;color:#f59e0b;">B4</div>
+    <div class="land-a">LAND A (Rows 0..11)</div>
+    <div class="land-b">LAND B (Rows 12..22)</div>
   </div>
   <div class="controls">
     <button onclick="refreshImg()">Refresh Frame</button>
-    <a class="btn" id="dl" href="/capture.jpg" download="lego_sample.jpg">Download Sample JPEG</a>
-    <label>Soft Fill LED: <input type="range" min="0" max="64" value="13" onchange="fetch('/flash?duty='+this.value)"></label>
+    <a class="btn" id="dl" href="/capture.jpg" download="blockcity_sample.jpg">Download Sample JPEG</a>
+    <label>Flash Fill LED: <input type="range" min="0" max="64" value="0" onchange="fetch('/flash?duty='+this.value)"></label>
   </div>
   <script>
     function refreshImg() {
       const ts = Date.now();
       document.getElementById('preview').src = '/capture.jpg?t=' + ts;
       document.getElementById('dl').href = '/capture.jpg?t=' + ts;
-      document.getElementById('dl').download = 'blockcity_' + ts + '.jpg';
+      document.getElementById('dl').download = 'capture_' + ts + '.jpg';
     }
   </script>
 </body>
@@ -255,17 +215,16 @@ static void handleFlashDuty() {
 }
 
 static void handleInject() {
-    if (!camServer.hasArg("slot") || !camServer.hasArg("type")) {
-        camServer.send(400, "text/plain", "Usage: POST /inject?slot=A1&type=HOUSE");
+    if (!camServer.hasArg("type") || !camServer.hasArg("gx") || !camServer.hasArg("gy")) {
+        camServer.send(400, "text/plain", "Usage: POST /inject?type=rumah&gx=5&gy=5");
         return;
     }
-    int slotIdx = slotNameToIndex(camServer.arg("slot").c_str());
-    BuildingType bldg = buildingNameToType(camServer.arg("type").c_str());
-    if (slotIdx < 0) {
-        camServer.send(400, "text/plain", "Invalid slot");
-        return;
-    }
-    postVisionEvent(slotIdx, bldg, 1.0f);
+    VisionDetection d{};
+    d.type = buildingNameToType(camServer.arg("type").c_str());
+    d.gx = static_cast<uint8_t>(constrain(camServer.arg("gx").toInt(), 0, GRID_COLS - 1));
+    d.gy = static_cast<uint8_t>(constrain(camServer.arg("gy").toInt(), 0, GRID_ROWS - 1));
+    d.conf = 1.0f;
+    postVisionFrame(&d, 1);
     camServer.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -286,14 +245,11 @@ static void taskVisionInference(void* pv) {
         if (cameraReady && WiFi.status() == WL_CONNECTED &&
             xSemaphoreTake(camMutex, pdMS_TO_TICKS(500)) == pdTRUE) {
             camera_fb_t* fb = esp_camera_fb_get();
-            if (fb && fb->format == PIXFORMAT_RGB565) {
-                BuildingType frameSlots[NUM_SLOTS];
-                float frameConf[NUM_SLOTS];
-                for (int i = 0; i < NUM_SLOTS; ++i) {
-                    frameSlots[i] = BLDG_EMPTY;
-                    frameConf[i] = 0.0f;
-                }
+            VisionDetection raw[MAX_BUILDINGS];
+            VisionDetection dedup[MAX_BUILDINGS];
+            int rawCount = 0;
 
+            if (fb && fb->format == PIXFORMAT_RGB565) {
 #if USE_EDGE_IMPULSE_FOMO
                 size_t needed = static_cast<size_t>(EI_CLASSIFIER_INPUT_WIDTH) *
                                 static_cast<size_t>(EI_CLASSIFIER_INPUT_HEIGHT) * 3;
@@ -308,35 +264,27 @@ static void taskVisionInference(void* pv) {
 
                     ei_impulse_result_t result = {0};
                     if (run_classifier(&signal, &result, false) == EI_IMPULSE_OK) {
-                        for (size_t ix = 0; ix < result.bounding_boxes_count; ix++) {
+                        for (size_t ix = 0; ix < result.bounding_boxes_count && rawCount < MAX_BUILDINGS; ix++) {
                             auto bb = result.bounding_boxes[ix];
                             if (bb.value < FOMO_CONFIDENCE_THRESHOLD) continue;
                             float cx = (bb.x + bb.width * 0.5f) / EI_CLASSIFIER_INPUT_WIDTH;
                             float cy = (bb.y + bb.height * 0.5f) / EI_CLASSIFIER_INPUT_HEIGHT;
-                            int slotIdx = mapCentroidToSlot(cx, cy);
-                            BuildingType bldg = buildingNameToType(bb.label);
-                            if (slotIdx >= 0 && bldg != BLDG_EMPTY && bb.value > frameConf[slotIdx]) {
-                                frameSlots[slotIdx] = bldg;
-                                frameConf[slotIdx] = bb.value;
+                            uint8_t gx = 0, gy = 0;
+                            BuildingType bt = buildingNameToType(bb.label);
+                            if (bt != BLDG_NONE && mapNormToGrid(cx, cy, gx, gy)) {
+                                raw[rawCount++] = {bt, gx, gy, bb.value};
                             }
                         }
                     }
-                }
-#else
-                const uint16_t* px = reinterpret_cast<const uint16_t*>(fb->buf);
-                for (int i = 0; i < NUM_SLOTS; ++i) {
-                    frameSlots[i] = classifyRoiColorFallback(px, fb->width, fb->height, DEFAULT_SLOT_ROIS[i]);
-                    frameConf[i] = (frameSlots[i] == BLDG_EMPTY) ? 0.0f : 0.75f;
                 }
 #endif
                 esp_camera_fb_return(fb);
                 xSemaphoreGive(camMutex);
 
-                for (int i = 0; i < NUM_SLOTS; ++i) {
-                    if (debouncer.update(i, frameSlots[i])) {
-                        postVisionEvent(i, debouncer.stableType(i), frameConf[i]);
-                    }
-                }
+#if USE_EDGE_IMPULSE_FOMO
+                int finalCount = deduplicateDetections(raw, rawCount, dedup, MAX_BUILDINGS);
+                postVisionFrame(dedup, finalCount);
+#endif
             } else {
                 if (fb) esp_camera_fb_return(fb);
                 xSemaphoreGive(camMutex);
@@ -349,31 +297,26 @@ static void taskVisionInference(void* pv) {
 
 void setup() {
 #if DISABLE_BROWNOUT_DETECTOR
-    // Prevents spurious brownout boot-loops when powered over PC USB via ESP32-CAM-MB.
-    // Still use a dedicated 5V 2A-3A power rail for final deployment.
     WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
 #endif
 
-    // Keep GPIO4 Flash LED OFF during camera & Wi-Fi boot to avoid current spikes
     pinMode(CAM_FLASH_LED, OUTPUT);
     digitalWrite(CAM_FLASH_LED, LOW);
 
     Serial.begin(115200);
     delay(500);
-    Serial.printf("\n[CAM] Booting BlockCity RTOS ESP32-CAM... (PSRAM=%s, FreeHeap=%u)\n",
-                  psramFound() ? "YES" : "NO", ESP.getFreeHeap());
+    Serial.printf("\n[CAM] Booting BlockCity RTOS v2 ESP32-CAM... (PSRAM=%s, FreeHeap=%lu)\n",
+                  psramFound() ? "YES" : "NO",
+                  static_cast<unsigned long>(ESP.getFreeHeap()));
 
     camMutex = xSemaphoreCreateMutex();
-    // Initialize OV2640 FIRST (uses LEDC_CHANNEL_0 / LEDC_TIMER_0 for XCLK)
     cameraReady = initCamera();
 
-    // Attach Flash LED on isolated LEDC channel AFTER camera init
     ledcAttachChannel(CAM_FLASH_LED, PWM_FREQ_HZ, PWM_RES_BITS, CAM_FLASH_LEDC_CHANNEL);
     ledcWrite(CAM_FLASH_LED, 0);
 
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
-    // Reduce Wi-Fi TX peak current to prevent 5V rail sag / Core 1 panic on USB power
     WiFi.setTxPower(WIFI_POWER_11dBm);
     delay(200);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -390,7 +333,6 @@ void setup() {
         Serial.println("[CAM] Wi-Fi timeout — check secrets.h");
     }
 
-    // Enable soft fill light only after Wi-Fi RF init settles (0 in Capture mode until adjusted in UI)
 #if CAM_MODE == CAM_OPERATING_MODE_INFERENCE
     ledcWrite(CAM_FLASH_LED, softFillDuty);
 #else

@@ -10,9 +10,9 @@
 #include "secrets.h"
 
 // ============================================================================
-// BlockCity RTOS — ESP32-2 (Land B Expansion Node)
+// BlockCity RTOS v2 — ESP32-2 (Land B Expansion Node)
+// Sensors: DHT11 (GPIO21) + MQ-02 Gas (GPIO34 ADC1) ONLY
 // Syllabus Coverage: Modules 1-5 (FreeRTOS), 8 (Power Management), 10 (ESP-MESH)
-// Per-Land Hardware: DHT11, MQ Gas (ADC1), LDR (ADC1), White+Yellow LEDs
 // ============================================================================
 
 static SemaphoreHandle_t stateMutex = nullptr;
@@ -22,19 +22,15 @@ static DHT dhtLandB(PIN_DHT, DHT11);
 static Preferences prefs;
 
 static volatile bool isLandBUnlocked = false;
-static uint8_t targetWhiteDuty = 0;
-static uint8_t targetYellowDuty = 0;
-static float latestCityAqi = 25.0f;
-static float localMqAqi = 25.0f;
 
 static void saveUnlockState(bool unlocked) {
-    prefs.begin("blockcity_b", false);
+    prefs.begin("blockcity2_b", false);
     prefs.putBool("unlocked", unlocked);
     prefs.end();
 }
 
 static bool loadUnlockState() {
-    prefs.begin("blockcity_b", true);
+    prefs.begin("blockcity2_b", true);
     bool val = prefs.getBool("unlocked", false);
     prefs.end();
     return val;
@@ -61,23 +57,17 @@ static void sendHelloExpansion() {
 
 static void applyPowerProfile(bool unlocked) {
     if (unlocked) {
-        // Full performance when Land B is purchased & active
         esp_wifi_set_ps(WIFI_PS_NONE);
         digitalWrite(PIN_STATUS_LED, HIGH);
-        Serial.println("[LAND_B] UNLOCKED: Full active sensing & mesh telemetry.");
+        Serial.println("[LAND_B] UNLOCKED: Full active DHT11 + MQ-02 telemetry.");
     } else {
         // [MODUL 8] Power Management: Modem Power Save while Land B is locked
         esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
-        ledcWrite(PIN_LED_WHITE, 0);
-        ledcWrite(PIN_LED_YELLOW, 0);
-        digitalWrite(PIN_FAN_ALERT, LOW);
+        digitalWrite(PIN_STATUS_LED, LOW);
         Serial.println("[LAND_B] LOCKED: Power-save standby mode active.");
     }
 }
 
-// ============================================================================
-// Core 0 Task: ESP-MESH Leaf Node
-// ============================================================================
 static void taskMeshLeaf(void* pv) {
     (void)pv;
     mesh.setDebugMsgTypes(ERROR | STARTUP);
@@ -104,13 +94,6 @@ static void taskMeshLeaf(void* pv) {
                 xSemaphoreGive(stateMutex);
             }
             applyPowerProfile(false);
-        } else if (strcmp(cmd, CMD_SYNC_SUN) == 0) {
-            if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                targetWhiteDuty = doc["white"] | 0;
-                targetYellowDuty = doc["yellow"] | 0;
-                latestCityAqi = doc["aqi"] | latestCityAqi;
-                xSemaphoreGive(stateMutex);
-            }
         }
     });
 
@@ -134,9 +117,6 @@ static void taskMeshLeaf(void* pv) {
     }
 }
 
-// ============================================================================
-// Core 1 Task: Land B Sensors (DHT11, MQ Gas, LDR) -> Mesh Telemetry
-// ============================================================================
 static void taskSensorLandB(void* pv) {
     (void)pv;
     dhtLandB.begin();
@@ -146,23 +126,14 @@ static void taskSensorLandB(void* pv) {
             float t = dhtLandB.readTemperature();
             float h = dhtLandB.readHumidity();
             uint16_t mqRaw = readAdcAveraged(PIN_MQ_AO);
-            uint16_t ldrRaw = readAdcAveraged(PIN_LDR_AO);
-
-            float mqAqi = (mqRaw / 4095.0f) * 250.0f;
-            float ldrPct = (ldrRaw / 4095.0f) * 100.0f;
-
-            if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                localMqAqi = mqAqi;
-                xSemaphoreGive(stateMutex);
-            }
+            float mqPol = (mqRaw / 4095.0f) * 120.0f;
 
             JsonDocument doc;
             doc["cmd"] = CMD_TELEMETRY_B;
-            doc["temp"] = isnan(t) ? 27.0f : t;
+            doc["temp"] = isnan(t) ? 27.5f : t;
             doc["hum"] = isnan(h) ? 60.0f : h;
             doc["mqRaw"] = mqRaw;
-            doc["mqAqi"] = mqAqi;
-            doc["ldrPct"] = ldrPct;
+            doc["mqPol"] = mqPol;
 
             String out;
             serializeJson(doc, out);
@@ -170,39 +141,22 @@ static void taskSensorLandB(void* pv) {
 
             vTaskDelay(pdMS_TO_TICKS(MESH_TELEMETRY_MS));
         } else {
-            // Standby poll interval while locked
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
     }
 }
 
-// ============================================================================
-// Core 1 Task: Land B White/Yellow LEDs & Smog Exhaust Fan
-// ============================================================================
-static void taskLedLandB(void* pv) {
+static void taskStatusLed(void* pv) {
     (void)pv;
     for (;;) {
         if (isLandBUnlocked) {
-            uint8_t w = 0, y = 0;
-            float cityAqi = 0.0f, mq = 0.0f;
-            if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                w = targetWhiteDuty;
-                y = targetYellowDuty;
-                cityAqi = latestCityAqi;
-                mq = localMqAqi;
-                xSemaphoreGive(stateMutex);
-            }
-            ledcWrite(PIN_LED_WHITE, w);
-            ledcWrite(PIN_LED_YELLOW, y);
             digitalWrite(PIN_STATUS_LED, HIGH);
-            digitalWrite(PIN_FAN_ALERT, (cityAqi > SMOG_AQI_THRESHOLD || mq > SMOG_AQI_THRESHOLD) ? HIGH : LOW);
-            vTaskDelay(pdMS_TO_TICKS(200));
+            vTaskDelay(pdMS_TO_TICKS(500));
         } else {
-            // Slow standby heartbeat blink on Status LED while locked
             digitalWrite(PIN_STATUS_LED, HIGH);
-            vTaskDelay(pdMS_TO_TICKS(100));
+            vTaskDelay(pdMS_TO_TICKS(80));
             digitalWrite(PIN_STATUS_LED, LOW);
-            vTaskDelay(pdMS_TO_TICKS(1900));
+            vTaskDelay(pdMS_TO_TICKS(1920));
         }
     }
 }
@@ -210,14 +164,10 @@ static void taskLedLandB(void* pv) {
 void setup() {
     Serial.begin(115200);
     delay(300);
-    Serial.println("\n=== BlockCity RTOS: ESP32-2 (Land B Expansion) ===");
+    Serial.println("\n=== BlockCity RTOS v2: ESP32-2 (Land B Expansion) ===");
 
     pinMode(PIN_STATUS_LED, OUTPUT);
-    pinMode(PIN_FAN_ALERT, OUTPUT);
     pinMode(PIN_WAKE_BTN, INPUT_PULLUP);
-
-    ledcAttach(PIN_LED_WHITE, PWM_FREQ_HZ, PWM_RES_BITS);
-    ledcAttach(PIN_LED_YELLOW, PWM_FREQ_HZ, PWM_RES_BITS);
 
     stateMutex = xSemaphoreCreateMutex();
     isLandBUnlocked = loadUnlockState();
@@ -225,7 +175,7 @@ void setup() {
 
     xTaskCreatePinnedToCore(taskMeshLeaf,    "MeshLeaf", 6144, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(taskSensorLandB, "SensorB",  4096, nullptr, 2, nullptr, 1);
-    xTaskCreatePinnedToCore(taskLedLandB,    "LedLandB", 2048, nullptr, 1, nullptr, 1);
+    xTaskCreatePinnedToCore(taskStatusLed,   "StatusB",  2048, nullptr, 1, nullptr, 1);
 }
 
 void loop() {
